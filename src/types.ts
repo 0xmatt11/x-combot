@@ -95,6 +95,11 @@ export interface DefaultsConfig {
   leave?: LeaveConfig;
   rules: string;
   help: string;
+  /**
+   * Short menu for bare `!help`. `help` is the full list (`!help all` / `!commands`).
+   * Omitted configs send `help` for bare `!help` too.
+   */
+  help_short?: string;
   /** Shown by bare `!admin`. Omitted configs use the built-in fallback. */
   admin_help?: string;
   flood: {
@@ -165,6 +170,8 @@ export interface ResolvedConversationConfig {
   leaveText: string;
   rules: string;
   help: string;
+  /** Short bare-`!help` menu. Missing means `help` is sent for that too. */
+  helpShort?: string;
   /** Admin command list from `!admin`. Not the public `!help` text. */
   adminHelp: string;
   floodMaxMessages: number;

@@ -8,7 +8,7 @@ export type UserRef = {
 };
 
 export type ParsedCommand =
-  | { name: "help" }
+  | { name: "help"; all?: boolean }
   | { name: "rules" }
   | { name: "warn"; target?: UserRef; reason?: string }
   | { name: "warns"; target?: UserRef }
@@ -94,6 +94,7 @@ export const LLM_COMMANDS = new Set(["ask", "summarize", "analyze"]);
  */
 const KNOWN_COMMAND_NAMES = new Set([
   "help",
+  "commands",
   "rules",
   "settings",
   "admins",
@@ -292,8 +293,12 @@ export function parseCommand(text: string | undefined | null): ParsedCommand | u
   const rest = bang.rest;
 
   switch (name) {
-    case "help":
-      return { name: "help" };
+    case "help": {
+      const scope = rest.split(/\s+/)[0]?.toLowerCase();
+      return scope === "all" ? { name: "help", all: true } : { name: "help" };
+    }
+    case "commands":
+      return { name: "help", all: true };
     case "rules":
       return { name: "rules" };
     case "settings":

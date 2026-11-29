@@ -6,7 +6,7 @@ welcome:
   text: |
     Welcome @{username}!
     I'm Milady bot — I help run this chat.
-    I can show !rules, answer with !ask, summarize with !summarize, generate images and videos (!imagine / !video), speak a line (!voice), post fun photos when those commands are enabled, roast with !troll, and track XP (!xp / !top). Type !help for the full list.
+    I can show !rules, answer with !ask, summarize with !summarize, generate images and videos (!imagine / !video), speak a line (!voice), post fun photos when those commands are enabled, roast with !troll, and track XP (!xp / !top). Type !help.
 
 # Posted when someone leaves or is removed. X reports both as the same event
 # (classic ParticipantsLeave, Chat groupChange membersRemoved — WASM nests
@@ -21,6 +21,21 @@ rules: |
   1. Be respectful — no harassment or hate.
   2. No spam, floods, or unsolicited promo.
   3. Follow X's rules: https://help.x.com/rules-and-policies
+
+# Bare !help. `help` below is the full list (!help all / !commands).
+help_short: |
+  !ask — ask the bot
+  !rules — group rules
+  !summarize — recap this chat
+  !imagine — make an image
+  !video — short video
+  !voice — speak a line
+  !troll @user — roast someone
+  !xp / !top — level and leaderboard
+  !games — game list
+  !milady / !meow — a meme or a kitten
+  !help all — every command (!commands)
+  More questions: https://github.com/0xmatt11/x-combot
 
 help: |
   Commands. / works like !. Your command deletes after 15 minutes; the reply stays. A muted member's new messages are deleted right away, even when they cannot be decrypted, and commands are not run. A mute with no duration lasts 6 hours. Older messages stay. Admin commands: !admin.

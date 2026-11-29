@@ -3172,13 +3172,17 @@ export class ModerationEngine {
     const senderId = event.senderId!;
 
     switch (command.name) {
-      case "help":
+      case "help": {
+        const body = command.all
+          ? settings.help
+          : settings.helpShort?.trim() || settings.help;
         await this.reply(
           conversationId,
-          annotateImagineHelp(settings.help.trim(), this.imagineToggle(nowMs)),
+          annotateImagineHelp(body.trim(), this.imagineToggle(nowMs)),
           actions,
         );
         return;
+      }
       case "auth": {
         if (senderId !== this.config.ownerId) return;
         if (!isChatGroupId(conversationId)) {
