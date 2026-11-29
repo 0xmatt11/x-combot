@@ -11,6 +11,7 @@ import { Store } from "../store.js";
 import type {
   BotRuntimeConfig,
   ConversationSettings,
+  DeleteBatchResult,
   DeleteResult,
   DmEvent,
   LlmContextMode,
@@ -20,6 +21,13 @@ import type {
   SendMessageResult,
   XUser,
 } from "../types.js";
+import {
+  emptyDeleteBatch,
+  formatDeleteOkLog,
+  isAlreadyDeletedError,
+  isDeletePermissionError,
+} from "../chat/delete-batch.js";
+import { isNotAMemberError } from "../chat/inaccessible.js";
 import { isChatGroupId } from "../chat/ids.js";
 import {
   displayName,
@@ -582,11 +590,18 @@ export class ModerationEngine {
   /** Used when no shared RuntimeHealth was passed in. */
   private readonly startedAtMs = Date.now();
   /**
+   * Chat groups this account has left. Command cleanup must not keep calling
+   * delete there. A 400 "not a member" and a leave that names the bot both set this.
+   */
+  private readonly leftChatIds = new Set<string>();
+  /** Sequence and event ids already removed for a muted sender. A poll replay does not delete twice. */
+  private readonly muteDeletedKeys = new Set<string>();
+  /**
    * In-process timers that delete the member's command message. `unref` so a
    * quiet process can exit. A restart before they fire leaves that bang in chat.
    * Bot replies are not on this list.
    */
-  private readonly commandCleanupTimers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly commandCleanupTimers = new Map<ReturnType<typeof setTimeout>, string>();
   /** Built on the first `!cheese` when `deps.cheeseSearch` was not injected. */
   private ownedCheeseSearch?: CheeseImageSearch;
   /** Built on the first `!milady` when `deps.milady` was not injected. */
@@ -733,10 +748,14 @@ export class ModerationEngine {
 
     if (event.eventType === "MessageEdit" || event.eventType === "MessageDelete") {
       this.alreadyHandled(event);
+      if (event.eventType === "MessageEdit") {
+        await this.retryMutedDelete(event, actions, nowMs);
+      }
       return actions;
     }
 
     if (this.alreadyHandled(event)) {
+      if (await this.retryMutedDelete(event, actions, nowMs)) return actions;
       if (!event.conversationId || this.chatMayAct(event.conversationId)) {
         this.rememberInboundAliases(event);
       }
@@ -1036,7 +1055,7 @@ export class ModerationEngine {
       this.store.listConversationAdmins(event.conversationId),
     );
     if (!senderIsAdmin && this.store.isMuted(event.conversationId, senderId, nowMs)) {
-      actions.muted = true;
+      await this.suppressMutedSender(event, actions, settings);
       return;
     }
     await this.awardActivityXp(event, senderId, settings, actions, nowMs, "reaction");
@@ -1835,6 +1854,13 @@ export class ModerationEngine {
     actions: EngineActions,
   ): Promise<void> {
     const replayKey = leaveReplayKey(event);
+    const listed =
+      event.participants.length > 0
+        ? event.participants
+        : event.participantIds.map((id) => ({ id }));
+    if (listed.some((user) => user.id === this.config.botUserId)) {
+      this.noteBotLeft(event.conversationId);
+    }
     if (replayKey) {
       if (this.store.hasProcessed(replayKey)) return;
       this.store.markProcessed(replayKey, event.createdAt);
@@ -1842,10 +1868,6 @@ export class ModerationEngine {
     if (!settings.leaveEnabled) return;
 
     const seen = new Set<string>();
-    const listed =
-      event.participants.length > 0
-        ? event.participants
-        : event.participantIds.map((id) => ({ id }));
     for (const user of listed) {
       if (!user.id || seen.has(user.id)) continue;
       seen.add(user.id);
@@ -3590,136 +3612,12 @@ export class ModerationEngine {
           await this.reply(conversationId, purgeUsage(), actions);
           return;
         }
-        let listed: PurgeTargetList;
-        try {
-          listed = await this.listPurgeTargets(
-            conversationId,
-            command.count,
-            {
-              id: event.id,
-              sequenceId: event.sequenceId,
-            },
-            async (text) => {
-              await this.reply(conversationId, text, actions);
-            },
-          );
-        } catch (error) {
-          log.warn(`Could not list messages to purge in ${conversationId}`, error);
-          await this.reply(
-            conversationId,
-            "Could not load recent messages, so nothing was deleted.",
-            actions,
-          );
-          return;
-        }
-        if (listed.rateLimited) {
-          log.warn(
-            `History reads are rate-limited in ${conversationId}; retry after ${listed.retryAfterMs ?? "unknown"}ms`,
-          );
-          await this.reply(
-            conversationId,
-            formatHistoryRateLimitReply(listed.retryAfterMs),
-            actions,
-          );
-          return;
-        }
-        const targets = listed.targets;
-        if (targets.length === 0) {
-          await this.reply(conversationId, "No recent messages to purge.", actions);
-          return;
-        }
-        if (listed.fromMemoryOnly) {
-          log.warn(
-            `History reads are rate-limited in ${conversationId}; purging ${targets.length} remembered message(s)`,
-          );
-        }
-        if (isChatGroupId(conversationId)) {
-          const batch = await this.client.deleteEvents(
-            conversationId,
-            targets.map((target) => ({
-              eventId: target.id,
-              ...(target.sequenceId ? { sequenceId: target.sequenceId } : {}),
-            })),
-          );
-          for (const id of batch.deletedIds) actions.deletes.push(id);
-          this.stampPurged(
-            conversationId,
-            targets.filter((target) => batch.deletedIds.includes(target.id)),
-          );
-          this.recordAudit({
-            conversationId,
-            actorId: senderId,
-            action: "purge",
-            ok: batch.deletedIds.length > 0,
-            detail: purgeAuditDetail(command.count, targets.length, batch.deletedIds.length, batch.rejections),
-          });
-          if (batch.rateLimited) {
-            log.warn(
-              `Chat deletes are rate-limited in ${conversationId}; retry after ${batch.rateLimited.retryAfterMs}ms` +
-                (batch.blocked ? " (backoff, X was not called)" : ""),
-            );
-          }
-          await this.reply(
-            conversationId,
-            formatPurgeReply({
-              deleted: batch.deletedIds.length,
-              attempted: targets.length,
-              requested: command.count,
-              capped: command.capped === true,
-              chat: true,
-              fromMemoryOnly: listed.fromMemoryOnly === true,
-              missingSequence: batch.missingSequenceIds.length,
-              rejected: batch.rejectedIds.length,
-              permissionDenied: batch.permissionDenied,
-              rateLimit: batch.rateLimited
-                ? {
-                    retryAfterMs: batch.rateLimited.retryAfterMs,
-                    blocked: Boolean(batch.blocked),
-                  }
-                : undefined,
-            }),
-            actions,
-          );
-          return;
-        }
-        let deleted = 0;
-        const purged: DmEvent[] = [];
-        const purgeFailures: { status?: number; message: string; sequenceId: string }[] = [];
-        for (const target of targets) {
-          const outcome = await this.tryDelete(target.id, actions, {
-            conversationId,
-            ...(target.sequenceId ? { sequenceId: target.sequenceId } : {}),
-            ...(target.rawSequenceId ? { rawSequenceId: target.rawSequenceId } : {}),
-          });
-          if (outcome.deleted) {
-            deleted += 1;
-            purged.push(target);
-          } else if (outcome.error) {
-            purgeFailures.push({
-              ...(outcome.status !== undefined ? { status: outcome.status } : {}),
-              message: outcome.error,
-              sequenceId: outcome.sequenceId ?? target.sequenceId ?? "",
-            });
-          }
-        }
-        this.stampPurged(conversationId, purged);
-        this.recordAudit({
+        const purgeCount = command.count;
+        await this.runPurge(
           conversationId,
-          actorId: senderId,
-          action: "purge",
-          ok: deleted > 0,
-          detail: purgeAuditDetail(command.count, targets.length, deleted, purgeFailures),
-        });
-        await this.reply(
-          conversationId,
-          formatPurgeReply({
-            deleted,
-            attempted: targets.length,
-            requested: command.count,
-            capped: command.capped === true,
-            chat: false,
-            fromMemoryOnly: listed.fromMemoryOnly === true,
-          }),
+          event,
+          { count: purgeCount, capped: command.capped === true },
+          senderId,
           actions,
         );
         return;
@@ -5305,33 +5203,295 @@ export class ModerationEngine {
   }
 
   /**
-   * The last `count` messages in this conversation, newest first.
+   * Delete `count` live messages, newest first, then the `!purge` line and any
+   * bot reply posted while this command was running. The result line stays.
+   * Ids already stamped `deleted_in_x_at` are not sent again. A 400 on one of
+   * those ids is "already gone" and does not fill the count. History pages
+   * continue until `count` live deletes succeed or history runs out.
+   */
+  private async runPurge(
+    conversationId: string,
+    event: DmEvent,
+    command: { count: number; capped?: boolean },
+    senderId: string,
+    actions: EngineActions,
+  ): Promise<void> {
+    const startedAt = Date.now();
+    const skip = new Set<string>();
+    const deletedTargets: DmEvent[] = [];
+    const failures: { status?: number; message: string; sequenceId: string }[] = [];
+    let alreadyGone = 0;
+    let missingSequence = 0;
+    let rejected = 0;
+    let permissionDenied = false;
+    let fromMemoryOnly = false;
+    let attempted = 0;
+    let rateLimit: { retryAfterMs?: number; blocked: boolean } | undefined;
+    let stop = false;
+    const notifyWaiting = async (text: string) => {
+      await this.reply(conversationId, text, actions);
+    };
+    const exclude = { id: event.id, sequenceId: event.sequenceId, skip };
+
+    for (let pass = 0; pass < PURGE_MAX_PAGES && deletedTargets.length < command.count && !stop; pass += 1) {
+      let listed: PurgeTargetList;
+      try {
+        listed = await this.listPurgeTargets(
+          conversationId,
+          command.count - deletedTargets.length,
+          exclude,
+          notifyWaiting,
+        );
+      } catch (error) {
+        log.warn(`Could not list messages to purge in ${conversationId}`, error);
+        if (attempted === 0 && deletedTargets.length === 0) {
+          await this.reply(
+            conversationId,
+            "Could not load recent messages, so nothing was deleted.",
+            actions,
+          );
+          return;
+        }
+        break;
+      }
+      if (listed.rateLimited && listed.targets.length === 0) {
+        log.warn(
+          `History reads are rate-limited in ${conversationId}; retry after ${listed.retryAfterMs ?? "unknown"}ms`,
+        );
+        if (attempted === 0 && deletedTargets.length === 0) {
+          await this.reply(conversationId, formatHistoryRateLimitReply(listed.retryAfterMs), actions);
+          return;
+        }
+        break;
+      }
+      if (listed.targets.length === 0) break;
+      if (listed.fromMemoryOnly) {
+        fromMemoryOnly = true;
+        stop = true;
+      }
+      if (listed.exhausted) stop = true;
+      for (const target of listed.targets) {
+        for (const key of eventReplayKeys(target)) skip.add(key);
+      }
+      const batch = await this.deleteListedPurgeTargets(conversationId, listed.targets, actions);
+      if (batch.notAMember) {
+        this.noteBotLeft(conversationId);
+        stop = true;
+      }
+      const counted = new Set<string>();
+      for (const target of listed.targets) {
+        if (batch.deletedIds.includes(target.id)) {
+          deletedTargets.push(target);
+          attempted += 1;
+          counted.add(target.id);
+          continue;
+        }
+        if (batch.missingSequenceIds.includes(target.id)) {
+          missingSequence += 1;
+          attempted += 1;
+          counted.add(target.id);
+          failures.push({ message: "no sequence id", sequenceId: target.sequenceId ?? "" });
+          continue;
+        }
+        const rejection = batch.rejections.find((row) => row.eventId === target.id);
+        if (rejection && this.purgeRejectionAlreadyGone(conversationId, target, rejection.message)) {
+          alreadyGone += 1;
+          counted.add(target.id);
+          this.purgeMemory.forget(conversationId, eventReplayKeys(target));
+          continue;
+        }
+        if (rejection) {
+          rejected += 1;
+          attempted += 1;
+          counted.add(target.id);
+          failures.push({
+            ...(rejection.status !== undefined ? { status: rejection.status } : {}),
+            message: rejection.message,
+            sequenceId: rejection.sequenceId,
+          });
+          if (isNotAMemberError(rejection.message)) {
+            this.noteBotLeft(conversationId);
+            stop = true;
+          }
+        }
+      }
+      for (const target of listed.targets) {
+        if (counted.has(target.id)) continue;
+        attempted += 1;
+      }
+      if (batch.permissionDenied) permissionDenied = true;
+      if (batch.rateLimited) {
+        rateLimit = {
+          retryAfterMs: batch.rateLimited.retryAfterMs,
+          blocked: Boolean(batch.blocked),
+        };
+        log.warn(
+          `Chat deletes are rate-limited in ${conversationId}; retry after ${batch.rateLimited.retryAfterMs}ms` +
+            (batch.blocked ? " (backoff, X was not called)" : ""),
+        );
+        break;
+      }
+    }
+
+    if (deletedTargets.length > 0 && !rateLimit && !this.leftChatIds.has(conversationId)) {
+      await this.deletePurgeExtras(conversationId, event, startedAt, actions);
+    }
+
+    if (attempted === 0 && deletedTargets.length === 0 && alreadyGone === 0) {
+      await this.reply(conversationId, "No recent messages to purge.", actions);
+      return;
+    }
+    if (fromMemoryOnly) {
+      log.warn(
+        `History reads are rate-limited in ${conversationId}; purging ${deletedTargets.length} remembered message(s)`,
+      );
+    }
+    this.recordAudit({
+      conversationId,
+      actorId: senderId,
+      action: "purge",
+      ok: deletedTargets.length > 0,
+      detail: purgeAuditDetail(command.count, attempted, deletedTargets.length, failures),
+    });
+    await this.reply(
+      conversationId,
+      formatPurgeReply({
+        deleted: deletedTargets.length,
+        attempted: Math.max(attempted, deletedTargets.length),
+        requested: command.count,
+        capped: command.capped === true,
+        chat: isChatGroupId(conversationId),
+        fromMemoryOnly,
+        missingSequence,
+        rejected,
+        permissionDenied,
+        alreadyGone,
+        rateLimit,
+      }),
+      actions,
+    );
+  }
+
+  /** `!purge` itself, plus bot lines posted while the command was running. The summary stays. */
+  private async deletePurgeExtras(
+    conversationId: string,
+    command: DmEvent,
+    startedAt: number,
+    actions: EngineActions,
+  ): Promise<void> {
+    const extras: DmEvent[] = [];
+    const seen = new Set<string>();
+    const push = (target: DmEvent) => {
+      if (!target.id || seen.has(target.id)) return;
+      if (this.chatHistory.isDeletedInX(conversationId, eventReplayKeys(target))) return;
+      seen.add(target.id);
+      extras.push(target);
+    };
+    push(command);
+    for (const row of this.purgeMemory.list(conversationId)) {
+      if (row.senderId !== this.config.botUserId || row.id === command.id) continue;
+      const at = row.createdAt ? Date.parse(row.createdAt) : Number.NaN;
+      if (!Number.isFinite(at) || at < startedAt) continue;
+      push(row);
+    }
+    if (extras.length === 0) return;
+    await this.deleteListedPurgeTargets(conversationId, extras, actions);
+  }
+
+  private async deleteListedPurgeTargets(
+    conversationId: string,
+    targets: readonly DmEvent[],
+    actions: EngineActions,
+  ): Promise<DeleteBatchResult> {
+    if (isChatGroupId(conversationId)) {
+      const batch = await this.client.deleteEvents(
+        conversationId,
+        targets.map((target) => ({
+          eventId: target.id,
+          ...(target.sequenceId ? { sequenceId: target.sequenceId } : {}),
+          ...(target.rawSequenceId ? { rawSequenceId: target.rawSequenceId } : {}),
+        })),
+      );
+      for (const id of batch.deletedIds) actions.deletes.push(id);
+      this.stampPurged(
+        conversationId,
+        targets.filter((target) => batch.deletedIds.includes(target.id)),
+      );
+      if (batch.rejections.some((row) => isNotAMemberError(row.message))) batch.notAMember = true;
+      return batch;
+    }
+    const result = emptyDeleteBatch();
+    const purged: DmEvent[] = [];
+    for (const target of targets) {
+      const outcome = await this.tryDelete(target.id, actions, {
+        conversationId,
+        ...(target.sequenceId ? { sequenceId: target.sequenceId } : {}),
+        ...(target.rawSequenceId ? { rawSequenceId: target.rawSequenceId } : {}),
+      });
+      if (outcome.deleted) {
+        result.deletedIds.push(target.id);
+        purged.push(target);
+        continue;
+      }
+      const message = outcome.error ?? "delete failed";
+      result.rejectedIds.push(target.id);
+      result.rejections.push({
+        eventId: target.id,
+        sequenceId: outcome.sequenceId ?? target.sequenceId ?? "",
+        ...(outcome.status !== undefined ? { status: outcome.status } : {}),
+        message,
+      });
+      if (isNotAMemberError(message)) {
+        result.notAMember = true;
+        break;
+      }
+      if (isDeletePermissionError(outcome.status, message)) result.permissionDenied = true;
+    }
+    this.stampPurged(conversationId, purged);
+    if (result.deletedIds.length > 0) {
+      log.info(formatDeleteOkLog("Classic DM delete ok", conversationId, result.deletedIds));
+    }
+    return result;
+  }
+
+  /** A 400 counts as already gone only when this process already stamped the id. */
+  private purgeRejectionAlreadyGone(conversationId: string, target: DmEvent, message: string): boolean {
+    if (!isAlreadyDeletedError(message) && !isNotAMemberError(message)) return false;
+    return this.chatHistory.isDeletedInX(conversationId, eventReplayKeys(target));
+  }
+
+  /**
+   * The last `count` live messages in this conversation, newest first.
    * Deletes start at the most recent message and walk backward. This does not
    * reverse the page the way `!summarize` does (that path wants oldest-first
-   * context). Skips the `!purge` line itself (id and sequence id).
+   * context). Skips the `!purge` line itself (id and sequence id) so it can be
+   * removed after the count, and skips rows already stamped deleted.
    *
-   * The in-memory window is enough when it already holds `count` targets, so
-   * a busy group does not GET history. Otherwise this reads
-   * `listConversationDmEvents` (Chat history for `g…` groups) and merges.
-   * One 429 with a retry-after inside the cap waits that long, tells the
-   * chat, and tries history once more. A second 429, or a wait longer than
-   * the cap, deletes the window when it has targets and otherwise reports
-   * the retry wait. Stops at `count` (already capped) or after a few pages.
+   * The in-memory window is enough when it already holds `count` live targets
+   * that have a sequence id (Chat) or an event id (classic). Otherwise this
+   * reads `listConversationDmEvents` and merges, preferring a copy that has a
+   * sequence id. One 429 with a retry-after inside the cap waits that long,
+   * tells the chat, and tries history once more. Stops at `count` or after
+   * `PURGE_MAX_PAGES` pages.
    */
   private async listPurgeTargets(
     conversationId: string,
     count: number,
-    exclude: { id: string; sequenceId?: string },
+    exclude: { id: string; sequenceId?: string; skip?: ReadonlySet<string> },
     notifyWaiting: (text: string) => Promise<void>,
   ): Promise<PurgeTargetList> {
     const memory = this.memoryPurgeTargets(conversationId, count, exclude);
-    if (memory.length >= count) {
+    const memoryReady =
+      memory.length >= count &&
+      memory.every((target) => !isChatGroupId(conversationId) || Boolean(target.sequenceId));
+    if (memoryReady) {
       return { targets: memory };
     }
 
     const first = await this.readPurgeHistory(conversationId, count, exclude);
     if (first.status === "ok") {
-      return { targets: mergePurgeTargets(memory, first.events, count) };
+      const targets = mergePurgeTargets(memory, first.events, count);
+      return { targets, exhausted: first.exhausted && targets.length < count };
     }
     if (first.status === "failed") throw first.error;
 
@@ -5348,7 +5508,8 @@ export class ModerationEngine {
 
     const second = await this.readPurgeHistory(conversationId, count, exclude);
     if (second.status === "ok") {
-      return { targets: mergePurgeTargets(memory, second.events, count) };
+      const targets = mergePurgeTargets(memory, second.events, count);
+      return { targets, exhausted: second.exhausted && targets.length < count };
     }
     if (second.status === "rate_limited") {
       log.warn(
@@ -5366,11 +5527,12 @@ export class ModerationEngine {
   private async readPurgeHistory(
     conversationId: string,
     count: number,
-    exclude: { id: string; sequenceId?: string },
+    exclude: { id: string; sequenceId?: string; skip?: ReadonlySet<string> },
   ): Promise<PurgeHistoryRead> {
     const selected: DmEvent[] = [];
     const seen = new Set<string>();
     if (exclude.id) seen.add(exclude.id);
+    for (const key of exclude.skip ?? []) seen.add(key);
     let paginationToken: string | undefined;
     try {
       for (let page = 0; page < PURGE_MAX_PAGES && selected.length < count; page += 1) {
@@ -5380,20 +5542,17 @@ export class ModerationEngine {
           paginationToken,
         });
         const batch = newestFirst(
-          result.events.filter((candidate) => {
-            if (candidate.eventType !== "MessageCreate" || !candidate.id) return false;
-            if (seen.has(candidate.id)) return false;
-            if (exclude.sequenceId && candidate.sequenceId === exclude.sequenceId) return false;
-            return true;
-          }),
+          result.events.filter((candidate) => !this.purgeTargetSkipped(conversationId, candidate, exclude, seen)),
         );
         for (const candidate of batch) {
-          seen.add(candidate.id);
+          for (const key of eventReplayKeys(candidate)) seen.add(key);
           selected.push(candidate);
           if (selected.length >= count) break;
         }
         const next = result.nextToken;
-        if (!next || next === paginationToken || result.events.length === 0) break;
+        if (!next || next === paginationToken || result.events.length === 0) {
+          return { status: "ok", events: selected, exhausted: selected.length < count };
+        }
         paginationToken = next;
       }
     } catch (error) {
@@ -5403,7 +5562,7 @@ export class ModerationEngine {
       }
       return { status: "failed", error };
     }
-    return { status: "ok", events: selected };
+    return { status: "ok", events: selected, exhausted: selected.length < count };
   }
 
   /**
@@ -5523,7 +5682,7 @@ export class ModerationEngine {
     targets: readonly { id?: string; sequenceId?: string; aliasIds?: string[] }[],
     deletedBy: "purge" | "mute" | "cleanup",
   ): void {
-    if (!isChatGroupId(conversationId) || targets.length === 0) return;
+    if (targets.length === 0) return;
     const keys: string[] = [];
     for (const target of targets) {
       if (target.id) keys.push(target.id);
@@ -5532,6 +5691,8 @@ export class ModerationEngine {
         if (!alias.startsWith("cipher:")) keys.push(alias);
       }
     }
+    this.purgeMemory.forget(conversationId, keys);
+    if (!isChatGroupId(conversationId)) return;
     this.chatHistory.markDeleted(conversationId, keys, deletedBy, new Date().toISOString());
   }
 
@@ -5611,26 +5772,40 @@ export class ModerationEngine {
     }
   }
 
-  /** Newest MessageCreate rows from memory, excluding the `!purge` line. */
+  /** Newest live MessageCreate rows from memory, excluding the `!purge` line. */
   private memoryPurgeTargets(
     conversationId: string,
     count: number,
-    exclude: { id: string; sequenceId?: string },
+    exclude: { id: string; sequenceId?: string; skip?: ReadonlySet<string> },
   ): DmEvent[] {
     const seen = new Set<string>();
     if (exclude.id) seen.add(exclude.id);
     if (exclude.sequenceId) seen.add(`seq:${conversationId}:${exclude.sequenceId}`);
+    for (const key of exclude.skip ?? []) seen.add(key);
     const selected: DmEvent[] = [];
     for (const candidate of newestFirst([...this.purgeMemory.list(conversationId)])) {
-      if (candidate.eventType !== "MessageCreate" || !candidate.id) continue;
-      if (exclude.sequenceId && candidate.sequenceId === exclude.sequenceId) continue;
-      const keys = eventReplayKeys(candidate);
-      if (keys.some((key) => seen.has(key))) continue;
-      for (const key of keys) seen.add(key);
+      if (this.purgeTargetSkipped(conversationId, candidate, exclude, seen)) continue;
+      for (const key of eventReplayKeys(candidate)) seen.add(key);
       selected.push(candidate);
       if (selected.length >= count) break;
     }
     return selected;
+  }
+
+  /** True when this row must not count toward `!purge` N. */
+  private purgeTargetSkipped(
+    conversationId: string,
+    candidate: DmEvent,
+    exclude: { id: string; sequenceId?: string; skip?: ReadonlySet<string> },
+    seen: ReadonlySet<string>,
+  ): boolean {
+    if (candidate.eventType !== "MessageCreate" || !candidate.id) return true;
+    if (candidate.id === exclude.id) return true;
+    if (exclude.sequenceId && candidate.sequenceId === exclude.sequenceId) return true;
+    const keys = eventReplayKeys(candidate);
+    if (keys.some((key) => seen.has(key) || exclude.skip?.has(key))) return true;
+    if (this.chatHistory.isDeletedInX(conversationId, keys)) return true;
+    return false;
   }
 
   /**
@@ -5714,11 +5889,14 @@ export class ModerationEngine {
       ...(ids.rawSequenceId ? { rawSequenceId: ids.rawSequenceId } : {}),
     });
     if (result.deleted) {
+      this.markMuteDeleted(event);
       this.stampDeleted(
         event.conversationId,
         [{ id: event.id, sequenceId: result.sequenceId ?? ids.sequenceId, aliasIds: event.aliasIds }],
         "mute",
       );
+    } else if (isNotAMemberError(result.error)) {
+      this.noteBotLeft(event.conversationId);
     }
     this.recordAudit({
       conversationId: event.conversationId,
@@ -5745,7 +5923,66 @@ export class ModerationEngine {
     log.warn(
       `Could not delete ${where} ${eventId}. ${result.error ?? "X refused the delete."}`,
     );
+    if (hint?.conversationId && isNotAMemberError(result.error)) this.noteBotLeft(hint.conversationId);
     return result;
+  }
+
+  /**
+   * A later delivery of a muted sender's message (poll after Activity, or an
+   * edit/reaction) is deleted once. A successful delete is not repeated.
+   */
+  private async retryMutedDelete(
+    event: DmEvent,
+    actions: EngineActions,
+    nowMs: number,
+  ): Promise<boolean> {
+    if (event.eventType !== "MessageCreate" && event.eventType !== "MessageEdit" && event.eventType !== "ReactionAdd") {
+      return false;
+    }
+    const senderId = event.senderId;
+    if (!event.conversationId || !senderId || !isGroupConversation(event.conversationId)) return false;
+    if (!this.chatMayAct(event.conversationId)) return false;
+    const settings = this.conversationConfig(event.conversationId);
+    const senderIsAdmin = isAdmin(
+      senderId,
+      this.config.ownerId,
+      this.config.globalAdminIds,
+      this.store.listConversationAdmins(event.conversationId),
+    );
+    if (senderIsAdmin || !this.store.isMuted(event.conversationId, senderId, nowMs)) return false;
+    if (this.wasMuteDeleted(event)) {
+      actions.muted = true;
+      return true;
+    }
+    await this.suppressMutedSender(event, actions, settings);
+    return true;
+  }
+
+  private wasMuteDeleted(event: DmEvent): boolean {
+    return eventReplayKeys(event).some((key) => this.muteDeletedKeys.has(key));
+  }
+
+  private markMuteDeleted(event: DmEvent): void {
+    for (const key of eventReplayKeys(event)) this.muteDeletedKeys.add(key);
+  }
+
+  /** Stop command-cleanup deletes in a Chat group this account has left. */
+  private noteBotLeft(conversationId: string): void {
+    if (!conversationId || !isChatGroupId(conversationId)) return;
+    const first = !this.leftChatIds.has(conversationId);
+    this.leftChatIds.add(conversationId);
+    if (first) {
+      log.info(`Bot is not a member of ${conversationId}; command cleanup will not delete there.`);
+    }
+    this.cancelCommandCleanup(conversationId);
+  }
+
+  private cancelCommandCleanup(conversationId: string): void {
+    for (const [timer, id] of this.commandCleanupTimers) {
+      if (id !== conversationId) continue;
+      clearTimeout(timer);
+      this.commandCleanupTimers.delete(timer);
+    }
   }
 
   /**
@@ -5800,6 +6037,7 @@ export class ModerationEngine {
 
   private scheduleCommandCleanup(target: CommandCleanupTarget): void {
     if (!target.eventId) return;
+    if (target.conversationId && this.leftChatIds.has(target.conversationId)) return;
     const delay = this.deps.commandCleanupMs ?? COMMAND_CLEANUP_MS;
     const timer = setTimeout(() => {
       this.commandCleanupTimers.delete(timer);
@@ -5808,7 +6046,7 @@ export class ModerationEngine {
       });
     }, delay);
     timer.unref?.();
-    this.commandCleanupTimers.add(timer);
+    this.commandCleanupTimers.set(timer, target.conversationId);
   }
 
   /**
@@ -5833,6 +6071,14 @@ export class ModerationEngine {
       log.info(
         `Skipping auto-delete of command ${target.eventId}: classic DMs only delete messages this account sent.`,
       );
+      return;
+    }
+    if (this.leftChatIds.has(conversationId)) {
+      log.info(`Skipping auto-delete of command ${target.eventId}: bot is not a member of ${conversationId}.`);
+      return;
+    }
+    if (this.chatHistory.isDeletedInX(conversationId, [target.eventId, target.sequenceId ?? ""])) {
+      log.info(`Skipping auto-delete of command ${target.eventId}: already deleted in ${conversationId}.`);
       return;
     }
     const resolved = this.resolveDeleteIds(target.eventId, conversationId, {
@@ -6368,8 +6614,12 @@ export class ModerationEngine {
 
 /** History page size for `!purge`. Matches the DM and Chat events list cap. */
 const PURGE_PAGE_SIZE = 100;
-/** Extra pages cover joins and the command itself sitting in a full page. */
-const PURGE_MAX_PAGES = 5;
+/**
+ * Safety cap on history pages for one `!purge`. Each page is 100 events.
+ * Already-deleted rows do not count toward N, so the walk continues until N
+ * live messages are deleted or the next token runs out, whichever is first.
+ */
+const PURGE_MAX_PAGES = 25;
 /**
  * One history retry waits at most this long. A larger Retry-After skips the
  * wait and falls back, so a multi-hour backoff cannot sit inside `!purge`.
@@ -6383,10 +6633,12 @@ interface PurgeTargetList {
   /** History was rate-limited and the window had nothing left to delete. */
   rateLimited?: boolean;
   retryAfterMs?: number;
+  /** No further history page will yield more live messages. */
+  exhausted?: boolean;
 }
 
 type PurgeHistoryRead =
-  | { status: "ok"; events: DmEvent[] }
+  | { status: "ok"; events: DmEvent[]; exhausted: boolean }
   | { status: "rate_limited"; retryAfterMs?: number }
   | { status: "failed"; error: unknown };
 
@@ -6397,7 +6649,7 @@ function casinoCommandName(game: CasinoGame, args: string): string {
 }
 
 function purgeUsage(): string {
-  return `Usage: !purge <n>. n is how many of the last messages to delete: any positive integer, hard cap ${PURGE_MAX}. Starts at the most recent message and walks backward, not oldest-first. The !purge line is not included. X only deletes events this account can remove.`;
+  return `Usage: !purge <n>. n is how many of the last messages to delete: live messages only, newest first, hard cap ${PURGE_MAX}. Already-deleted messages are skipped. The !purge line is deleted too and is not one of the n. X only deletes events this account can remove.`;
 }
 
 function formatPurgeReply(input: {
@@ -6410,6 +6662,7 @@ function formatPurgeReply(input: {
   missingSequence?: number;
   rejected?: number;
   permissionDenied?: boolean;
+  alreadyGone?: number;
   rateLimit?: { retryAfterMs?: number; blocked: boolean };
 }): string {
   const capNote = input.capped ? `Capped at ${PURGE_MAX}. ` : "";
@@ -6423,8 +6676,9 @@ function formatPurgeReply(input: {
       input.attempted < input.requested
         ? `Deleted ${input.deleted} of ${input.attempted} recent messages (asked for ${input.requested}).`
         : `Deleted ${input.deleted} of ${input.attempted}.`;
-    if (input.deleted === input.attempted) return `${capNote}${counts}`;
-    return `${capNote}${counts} ${classicDeleteLimit()}`;
+    const gone = alreadyGoneNote(input.alreadyGone);
+    if (input.deleted === input.attempted) return `${capNote}${counts}${gone}`;
+    return `${capNote}${counts} ${classicDeleteLimit()}${gone}`;
   }
 
   const parts: string[] = [capNote + chatPurgeHead(input)];
@@ -6445,7 +6699,14 @@ function formatPurgeReply(input: {
   } else if (rejected > 0) {
     parts.push(`${rejected} couldn't be deleted.`);
   }
+  const gone = alreadyGoneNote(input.alreadyGone);
+  if (gone) parts.push(gone.trim());
   return parts.join(" ");
+}
+
+function alreadyGoneNote(count: number | undefined): string {
+  if (!count || count <= 0) return "";
+  return ` ${count} already deleted, skipped.`;
 }
 
 function chatPurgeHead(input: {
@@ -6609,15 +6870,27 @@ function trackBotOutbound(
 
 /** Memory rows plus history rows, newest first, one row per message, capped at `count`. */
 function mergePurgeTargets(memory: DmEvent[], history: DmEvent[], count: number): DmEvent[] {
-  const seen = new Set<string>();
+  const indexByKey = new Map<string, number>();
   const merged: DmEvent[] = [];
   for (const candidate of newestFirst([...memory, ...history])) {
     if (!candidate.id) continue;
     const keys = eventReplayKeys(candidate);
-    if (keys.some((key) => seen.has(key))) continue;
-    for (const key of keys) seen.add(key);
+    const existing = keys.map((key) => indexByKey.get(key)).find((index) => index !== undefined);
+    if (existing !== undefined) {
+      const current = merged[existing];
+      if (current && !current.sequenceId && candidate.sequenceId) {
+        merged[existing] = {
+          ...current,
+          sequenceId: candidate.sequenceId,
+          ...(candidate.rawSequenceId ? { rawSequenceId: candidate.rawSequenceId } : {}),
+        };
+      }
+      continue;
+    }
+    if (merged.length >= count) continue;
+    const index = merged.length;
     merged.push(candidate);
-    if (merged.length >= count) break;
+    for (const key of keys) indexByKey.set(key, index);
   }
   return merged;
 }

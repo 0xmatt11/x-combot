@@ -622,7 +622,7 @@ describe("chat history in the engine", () => {
         text: "!purge 2",
       }),
     );
-    expect(client.deleted.sort()).toEqual(["keep-1", "keep-2"]);
+    expect(client.deleted.sort()).toEqual(["keep-1", "keep-2", "purge-1"]);
     expect(client.conversationListCalls.length).toBe(callsBefore);
     const kept = log.listMessages(GROUP).filter((row) => row.message_id.startsWith("keep-"));
     expect(kept.map((row) => row.text).sort()).toEqual(["second-purged-body", "secret-purged-body"]);

@@ -11,6 +11,7 @@ import {
   CHAT_INACCESSIBLE_BACKOFF_MS,
   ChatConversationInaccessibleError,
   isConversationInaccessibleError,
+  isNotAMemberError,
 } from "./inaccessible.js";
 import type { Store } from "../store.js";
 import {
@@ -18,6 +19,7 @@ import {
   deleteErrorStatus,
   deleteRetryAfterMs,
   emptyDeleteBatch,
+  formatDeleteOkLog,
   isDeletePermissionError,
 } from "./delete-batch.js";
 import type {
@@ -146,6 +148,8 @@ export interface ChatServiceOptions {
    */
   remoteKeyCachePath?: string;
   now?: () => number;
+  /** Test hook. Production waits with setTimeout. */
+  sleep?: (ms: number) => Promise<void>;
   remoteKeyTtlMs?: number;
   emptyRemoteKeyTtlMs?: number;
   decryptRefreshMinMs?: number;
@@ -266,6 +270,7 @@ export class ChatService {
   private readonly publicKeySummaryIntervalMs: number;
   private readonly remoteKeyCachePath?: string;
   private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
   private readonly remoteKeyTtlMs: number;
   private readonly emptyRemoteKeyTtlMs: number;
   private readonly decryptRefreshMinMs: number;
@@ -346,6 +351,7 @@ export class ChatService {
   ) {
     this.remoteKeyCachePath = options?.remoteKeyCachePath;
     this.now = options?.now ?? Date.now;
+    this.sleep = options?.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.remoteKeyTtlMs = options?.remoteKeyTtlMs ?? REMOTE_PUBLIC_KEY_TTL_MS;
     this.emptyRemoteKeyTtlMs = options?.emptyRemoteKeyTtlMs ?? EMPTY_REMOTE_PUBLIC_KEY_TTL_MS;
     this.decryptRefreshMinMs = options?.decryptRefreshMinMs ?? DECRYPT_KEY_REFRESH_MIN_MS;
@@ -975,7 +981,7 @@ export class ChatService {
     conversationId: string,
     targets: readonly { eventId: string; sequenceId: string; rawSequenceId?: string }[],
     result: DeleteBatchResult,
-    options?: { allowRawRetry?: boolean },
+    options?: { allowRawRetry?: boolean; attempt?: number },
   ): Promise<"ok" | "stop"> {
     if (targets.length === 0) return "ok";
     const blockedFor = this.deleteBlockedUntil - this.now();
@@ -1008,6 +1014,13 @@ export class ChatService {
         const raw = target.rawSequenceId?.trim();
         if (raw && this.muteDeleteIds.has(raw)) this.muteDeletedIds.add(raw);
       }
+      log.info(
+        formatDeleteOkLog(
+          "Chat delete ok",
+          conversationId,
+          targets.map((target) => target.sequenceId),
+        ),
+      );
       return "ok";
     } catch (error) {
       const wait = deleteRetryAfterMs(error);
@@ -1021,6 +1034,18 @@ export class ChatService {
       }
       const status = deleteErrorStatus(error);
       const message = error instanceof Error ? error.message : String(error);
+      const attempt = options?.attempt ?? 1;
+      if (status !== undefined && status >= 500 && status < 600 && attempt < 3) {
+        const delay = 200 * 2 ** (attempt - 1);
+        log.warn(
+          `Chat delete HTTP ${status} in ${conversationId}; retry ${attempt} after ${delay}ms (${targets.length} id(s))`,
+        );
+        await this.sleep(delay);
+        return this.deleteChunk(conversationId, targets, result, {
+          ...options,
+          attempt: attempt + 1,
+        });
+      }
       if (status === 400) {
         // Sequence ids and the action only. Never the signature, token, or key.
         log.warn(
@@ -1029,8 +1054,11 @@ export class ChatService {
       }
       const sole = targets.length === 1 ? targets[0] : undefined;
       const raw = sole?.rawSequenceId?.trim();
+      // "not a member" is the same 400 whether the id is already gone or the
+      // bot left the group. Retrying the events-list id does not fix either.
       if (
         status === 400 &&
+        !isNotAMemberError(message) &&
         options?.allowRawRetry !== false &&
         sole &&
         raw &&
@@ -1308,18 +1336,30 @@ export class ChatService {
     this.rememberConversationKeys(conversationId, result.conversationKeys);
     let errorsByBlob = errorsByEncodedBlob(encoded, result.errors);
     const signatureSenders = sendersWithDecryptError(raws, errorsByBlob, decryptErrorNeedsSignatureRefresh);
+    // A muted member is deleted from the envelope sequence even when this
+    // refresh throws. The first decrypt failure is enough; mute does not wait
+    // for a later poll after the mute has expired.
+    let refreshError: unknown;
     if (signatureSenders.length > 0) {
-      const retry = await this.refreshSignatureKeys(signatureSenders, generationAtEntry);
-      if (retry) {
-        const retrySigning = this.currentSigningKeys();
-        const retried = this.cipher.decryptEvents(
-          encoded,
-          retrySigning.length > 0 ? retrySigning : undefined,
-          this.conversationKeySet(conversationId),
+      try {
+        const retry = await this.refreshSignatureKeys(signatureSenders, generationAtEntry);
+        if (retry) {
+          const retrySigning = this.currentSigningKeys();
+          const retried = this.cipher.decryptEvents(
+            encoded,
+            retrySigning.length > 0 ? retrySigning : undefined,
+            this.conversationKeySet(conversationId),
+          );
+          this.rememberConversationKeys(conversationId, retried.conversationKeys);
+          result = mergeDecryptResults(encoded, result, retried);
+          errorsByBlob = errorsByEncodedBlob(encoded, result.errors);
+        }
+      } catch (error) {
+        refreshError = error;
+        log.warn(
+          `Chat signing-key refresh failed in ${conversationId}; muted messages still use the envelope sequence id`,
+          error,
         );
-        this.rememberConversationKeys(conversationId, retried.conversationKeys);
-        result = mergeDecryptResults(encoded, result, retried);
-        errorsByBlob = errorsByEncodedBlob(encoded, result.errors);
       }
     }
     if (legacyDecryptErrorsNeedKeyRefresh(result.errors)) {
@@ -1395,6 +1435,7 @@ export class ChatService {
       );
       events.push(placeholder);
     }
+    if (refreshError && events.length === 0) throw refreshError;
     return { events, errors: result.errors, errorsByBlob, raws };
   }
 

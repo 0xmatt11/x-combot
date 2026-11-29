@@ -11,6 +11,36 @@ import type { DeleteHint, DeleteResult, DeleteTarget, DeleteBatchResult } from "
  */
 export const CHAT_DELETE_BATCH_LIMIT = 100;
 
+/** How many ids to print on a successful delete. The rest are a count. */
+const DELETE_LOG_ID_LIMIT = 8;
+
+/** One info line for a delete batch. Ids are truncated; the count is exact. */
+export function formatDeleteOkLog(
+  kind: string,
+  conversationId: string,
+  ids: readonly string[],
+): string {
+  const unique: string[] = [];
+  for (const id of ids) {
+    const trimmed = id.trim();
+    if (!trimmed || unique.includes(trimmed)) continue;
+    unique.push(trimmed);
+  }
+  const head = unique.slice(0, DELETE_LOG_ID_LIMIT).join(",");
+  const more = unique.length > DELETE_LOG_ID_LIMIT ? `,+${unique.length - DELETE_LOG_ID_LIMIT}` : "";
+  return `${kind} conversation=${conversationId} count=${unique.length} ids=${head}${more}`;
+}
+
+/**
+ * HTTP 400 from delete-for-all when the sequences were already removed.
+ * The same status is also used when this account is not a member; that case
+ * is `isNotAMemberError` and is not "already gone".
+ */
+export function isAlreadyDeletedError(message: string | undefined): boolean {
+  if (!message) return false;
+  return /not deletable|already deleted|messages are not deletable/i.test(message);
+}
+
 export function emptyDeleteBatch(): DeleteBatchResult {
   return {
     deletedIds: [],

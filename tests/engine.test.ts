@@ -590,7 +590,7 @@ describe("ModerationEngine", () => {
 
     await engine.processEvent(message({ id: "purge-order", senderId: owner.id, text: "!purge 2" }));
 
-    expect(client.deleted).toEqual(["5", "4"]);
+    expect(client.deleted).toEqual(["5", "4", "purge-order"]);
   });
 
   it("walks Chat sequence ids backward when timestamps are missing", async () => {
@@ -629,7 +629,7 @@ describe("ModerationEngine", () => {
 
     await engine.processEvent(message({ id: "purge-keep", senderId: owner.id, text: "!purge 2" }));
 
-    expect(client.deleted).toEqual(["5", "4"]);
+    expect(client.deleted).toEqual(["5", "4", "purge-keep"]);
   });
 
   it("purges encrypted Chat and names a missing sequence separately from a permission failure", async () => {
@@ -690,7 +690,7 @@ describe("ModerationEngine", () => {
         sequenceId: "seq-cmd",
       }),
     );
-    expect(client.deleted).toEqual(["own-1", "member-ok"]);
+    expect(client.deleted).toEqual(["own-1", "member-ok", "live-cmd"]);
     expect(client.sent.at(-1)?.text).toMatch(/Deleted 2 of 4\./);
     expect(client.sent.at(-1)?.text).toMatch(
       /1 couldn't be deleted because the bot never saw their X id/,
@@ -922,9 +922,8 @@ describe("ModerationEngine", () => {
 
     expect(reads).toBe(2);
     expect(sleeps).toEqual([284411]);
-    expect(client.deleted).toEqual(["poll-dup", "bot-keep"]);
+    expect(client.deleted).toEqual(["poll-dup", "bot-keep", "purge-partial"]);
     expect(client.deleted).not.toContain("act-dup");
-    expect(client.deleted).not.toContain("purge-partial");
     expect(client.sent.some((row) => /waiting ~5 minutes then retrying once/.test(row.text))).toBe(
       true,
     );
@@ -962,7 +961,7 @@ describe("ModerationEngine", () => {
 
     expect(reads).toBe(2);
     expect(sleeps).toEqual([60_000]);
-    expect(client.deleted).toEqual(["bot-after-wait"]);
+    expect(client.deleted).toEqual(["bot-after-wait", "sent-1"]);
     expect(client.sent.some((row) => /waiting ~1 minute then retrying once/.test(row.text))).toBe(
       true,
     );
@@ -1029,7 +1028,7 @@ describe("ModerationEngine", () => {
     await engine.processEvent(message({ id: "help-for-purge", senderId: alice.id, text: "!help" }));
     await engine.processEvent(message({ id: "purge-own", senderId: owner.id, text: "!purge 3" }));
 
-    expect(client.conversationListCalls).toHaveLength(0);
+    expect(client.conversationListCalls).toHaveLength(1);
     expect(client.deleted).toEqual(["sent-1", "bot-seen"]);
     expect(client.deleted).not.toContain("purge-own");
     expect(client.deleted).not.toContain("help-for-purge");
@@ -1078,7 +1077,7 @@ describe("ModerationEngine", () => {
       await engine.processEvent(message({ id: "purge-reloaded", senderId: owner.id, text: "!purge 4" }));
       expect(reads).toBe(2);
       expect(sleeps).toEqual([1000]);
-      expect(client.deleted).toEqual(["bot-saved"]);
+      expect(client.deleted).toEqual(["bot-saved", "sent-1"]);
       expect(JSON.stringify(client.sent)).not.toContain("plaintext-must-not-land-on-disk");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -1224,7 +1223,7 @@ describe("ModerationEngine", () => {
     const loaded = loadDefaults("config/default.yaml");
     const readme = fs.readFileSync("README.md", "utf8");
     expect(loaded.help).toMatch(/6 hours/);
-    expect(loaded.help).toMatch(/muted member's new command is deleted right away/);
+    expect(loaded.help).toMatch(/new messages are deleted right away/);
     expect(loaded.admin_help).toMatch(/6 hours/);
     expect(loaded.admin_help).toMatch(/cannot be decrypted/);
     expect(readme).toMatch(/6 hours when minutes are omitted/);
@@ -1298,9 +1297,10 @@ describe("ModerationEngine", () => {
     expect(loaded.help).not.toMatch(/!purge/);
     expect(loaded.admin_help).toMatch(/!purge <n>/);
     expect(loaded.admin_help).toMatch(/hard cap 100/);
-    expect(loaded.admin_help).toMatch(/the last n messages/);
+    expect(loaded.admin_help).toMatch(/the last n live messages/);
     expect(loaded.admin_help).toMatch(/not oldest-first/);
     expect(loaded.admin_help).toMatch(/not a fixed size/);
+    expect(loaded.admin_help).toMatch(/is not counted/);
     expect(loaded.admin_help).toMatch(/this account's events only/);
   });
 

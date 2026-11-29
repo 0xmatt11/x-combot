@@ -37,13 +37,16 @@ export function chatEventToDm(
       ? new Date(decrypted.createdAtMsec).toISOString()
       : undefined);
   // The events-list envelope sequence is the id delete-for-all accepts.
+  // When that field is absent, a numeric event id is the same snowflake.
   // The decrypted payload sequence can be a different string for the same message.
   const envelopeSequenceId = nonempty(raw.sequence_id);
-  const sequenceId = envelopeSequenceId ?? nonempty(decrypted.sequenceId);
-  const rawFields = envelopeSequenceId ? { rawSequenceId: envelopeSequenceId } : {};
+  const idSnowflake = raw.id && /^\d+$/.test(raw.id) ? raw.id : undefined;
+  const sequenceId = envelopeSequenceId ?? idSnowflake ?? nonempty(decrypted.sequenceId);
+  const listedSequence = envelopeSequenceId ?? idSnowflake;
+  const rawFields = listedSequence ? { rawSequenceId: listedSequence } : {};
   const senderId = raw.sender_id || nonempty(decrypted.senderId);
 
-  const aliases = replayAliases(raw, decrypted, id, nonempty(decrypted.sequenceId));
+  const aliases = replayAliases(raw, decrypted, id, nonempty(decrypted.sequenceId), sequenceId);
 
   if (decrypted.type === "message") {
     const reaction = readReaction(decrypted);
@@ -104,11 +107,14 @@ export function chatEventToDm(
         ...aliases,
       };
     }
-    const kind = messageKind(decrypted);
-    if (kind && kind !== "text") return undefined;
+    const kind = canonicalToken(messageKind(decrypted));
     const text = typeof decrypted.content?.text === "string" ? decrypted.content.text : undefined;
     const linkSignals = chatLinkSignals(decrypted);
     const media = mediaMarker(decrypted);
+    // Media is usually contentType "text" plus an attachment. Some payloads
+    // use "media" / "unknown". A photo with no caption is still a message.
+    const textLike = !kind || kind === "text" || kind === "unknown" || kind === "media" || kind === "attachment";
+    if (!textLike && !media) return undefined;
     if (text === undefined && !linkSignals && !media) return undefined;
     const body = text ?? "";
     const replyToSenderId = trustedReplySenderId(decrypted);
@@ -381,6 +387,7 @@ function replayAliases(
   decrypted: DecryptedEvent,
   id: string,
   payloadSequenceId?: string,
+  deleteSequenceId?: string,
 ): { aliasIds: string[] } | undefined {
   const aliasIds: string[] = [];
   const decryptedId = nonempty(decrypted.id);
@@ -388,7 +395,7 @@ function replayAliases(
   // Delete uses the envelope sequence. Edits and remote deletes can still name
   // the decrypted sequence, so that id stays an alias when the two differ.
   // When there is no envelope id, the decrypted sequence is already `sequenceId`.
-  const envelopeSequenceId = nonempty(raw.sequence_id);
+  const envelopeSequenceId = nonempty(raw.sequence_id) ?? nonempty(deleteSequenceId);
   const payloadSequence = nonempty(payloadSequenceId);
   if (
     envelopeSequenceId &&
