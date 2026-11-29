@@ -1,6 +1,7 @@
 import type {
   ChatMessage,
   LlmClient,
+  LlmCompleteOptions,
   LlmCompletion,
   LlmToolCall,
   LlmToolDefinition,
@@ -8,6 +9,7 @@ import type {
 
 export class MockLlmClient implements LlmClient {
   readonly calls: ChatMessage[][] = [];
+  readonly completeOptions: Array<LlmCompleteOptions | undefined> = [];
   readonly toolDefs: LlmToolDefinition[][] = [];
   replies: string[];
   /**
@@ -23,8 +25,9 @@ export class MockLlmClient implements LlmClient {
     this.replies = Array.isArray(replies) ? [...replies] : [replies];
   }
 
-  async complete(messages: ChatMessage[]): Promise<string> {
+  async complete(messages: ChatMessage[], options?: LlmCompleteOptions): Promise<string> {
     this.calls.push(messages);
+    this.completeOptions.push(options);
     const next = this.replies.length > 1 ? this.replies.shift() : this.replies[0];
     if (!next) {
       throw new Error("Mock LLM has no replies");

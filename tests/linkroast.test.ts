@@ -7,9 +7,15 @@ import {
   containsLink,
   findLinks,
   buildLinkroastMessages,
+  isStockLinkroastOpener,
   LINKROAST_COOLDOWN_MS,
+  LINKROAST_MAX_CHARS,
+  LINKROAST_MAX_TOKENS,
   LINKROAST_ON_ACK,
+  LINKROAST_OPENER_LIMIT,
   LINKROAST_SYSTEM_PROMPT,
+  LINKROAST_TEMPERATURE,
+  LinkroastOpeners,
   linkroastFallback,
   messageHasRoastableLink,
   sanitizeLinkroastReply,
@@ -17,6 +23,7 @@ import {
 import { chatEventToDm } from "../src/chat/normalize.js";
 import { loadDefaults } from "../src/config.js";
 import { MockLlmClient } from "../src/llm/mock.js";
+import { OpenAiCompatibleClient } from "../src/llm/openai.js";
 import { Store } from "../src/store.js";
 import type { BotRuntimeConfig, DefaultsConfig, DmEvent, XUser } from "../src/types.js";
 import { normalizeClassicDmEvent } from "../src/x/live-client.js";
@@ -77,9 +84,9 @@ function message(partial: Partial<DmEvent> & Pick<DmEvent, "id" | "senderId" | "
 
 const FIRST_FALLBACK = linkroastFallback("@alice", () => 0);
 
-/** Model replies in these tests are already the two-paragraph shape the sanitizer keeps. */
-function asTwoParagraphs(opening: string): string {
-  return `${opening}\n\nNobody asked for the link, and this chat is not your billboard.`;
+/** Model replies in these tests are already 1 or 2 short sentences. */
+function asShortRoast(line: string): string {
+  return line;
 }
 
 describe("link detection", () => {
@@ -300,7 +307,7 @@ describe("link roast mode", () => {
   });
 
   it("roasts a status link with the LLM and ignores text with no URL", async () => {
-    const roast = asTwoParagraphs("@alice your timeline called. It wants the group chat back.");
+    const roast = asShortRoast("@alice your timeline called. It wants the group chat back.");
     const llm = new MockLlmClient(roast);
     const { engine, client } = setup(llm);
     await engine.processEvent(message({ id: "on", senderId: alice.id, text: "!linkroast on" }));
@@ -330,8 +337,9 @@ describe("link roast mode", () => {
       roast,
     ]);
     expect(llm.calls).toHaveLength(1);
-    expect(llm.calls[0]?.[0]?.content).toMatch(/link or shared a post/i);
-    expect(llm.calls[0]?.[1]?.content).toMatch(/without asking/i);
+    expect(llm.calls[0]?.[0]?.content).toMatch(/short vulgar roast/i);
+    expect(llm.calls[0]?.[1]?.content).toMatch(/Do not start with the label/);
+    expect(llm.calls[0]?.[1]?.content).not.toMatch(/unsolicited promo|just dropped a link/i);
     expect(llm.calls[0]?.[1]?.content).toContain("@alice");
     expect(llm.calls[0]?.[1]?.content ?? "").not.toContain(snowflake);
     expect(client.sent.some((row) => row.text.includes(snowflake))).toBe(false);
@@ -339,9 +347,9 @@ describe("link roast mode", () => {
 
   it("rate-limits one roast per user and still roasts someone else", async () => {
     const llm = new MockLlmClient([
-      asTwoParagraphs("@alice first roast stays."),
-      asTwoParagraphs("@bob gets a turn."),
-      asTwoParagraphs("@alice second roast stays."),
+      asShortRoast("@alice first roast stays."),
+      asShortRoast("@bob gets a turn."),
+      asShortRoast("@alice second roast stays."),
     ]);
     const { engine, client } = setup(llm);
     await engine.processEvent(message({ id: "on", senderId: alice.id, text: "!linkroast on" }));
@@ -366,9 +374,9 @@ describe("link roast mode", () => {
 
     expect(client.sent.map((row) => row.text)).toEqual([
       `@alice ${LINKROAST_ON_ACK}`,
-      asTwoParagraphs("@alice first roast stays."),
-      asTwoParagraphs("@bob gets a turn."),
-      asTwoParagraphs("@alice second roast stays."),
+      asShortRoast("@alice first roast stays."),
+      asShortRoast("@bob gets a turn."),
+      asShortRoast("@alice second roast stays."),
     ]);
     expect(llm.calls).toHaveLength(3);
   });
@@ -425,7 +433,7 @@ describe("link roast mode", () => {
       message({ id: "a1", senderId: alice.id, text: "https://x.com/alice/status/11" }),
       start,
     );
-    expect(client.sent.at(-1)?.text).toBe(FIRST_FALLBACK);
+    expect(client.sent.at(-1)?.text).toBe(`@alice ${FIRST_FALLBACK}`);
     expect(client.sent.at(-1)?.text.toLowerCase()).toMatch(/link|post|tweet|promo|status/);
 
     store.patchSettings(groupId, { llm_enabled: false });
@@ -438,7 +446,7 @@ describe("link roast mode", () => {
       start + LINKROAST_COOLDOWN_MS,
     );
     expect(quiet.calls).toHaveLength(0);
-    expect(client.sent.at(-1)?.text).toBe(FIRST_FALLBACK);
+    expect(client.sent.at(-1)?.text).toBe(`@alice ${FIRST_FALLBACK}`);
   });
 
   it("does not quote a message that trips the age filter", async () => {
@@ -454,19 +462,19 @@ describe("link roast mode", () => {
       6_000_000,
     );
     expect(llm.calls).toHaveLength(0);
-    expect(client.sent.at(-1)?.text).toBe(FIRST_FALLBACK);
+    expect(client.sent.at(-1)?.text).toBe(`@alice ${FIRST_FALLBACK}`);
     expect(client.sent.at(-1)?.text.toLowerCase()).not.toContain("teen");
   });
 
   it("roasts generic URLs, shortlinks, www, profiles, and a shared post with no pasted URL", async () => {
     const llm = new MockLlmClient([
-      asTwoParagraphs("@alice youtube stays."),
-      asTwoParagraphs("@bob shortlink stays."),
-      asTwoParagraphs("@alice www stays."),
-      asTwoParagraphs("@bob profile stays."),
-      asTwoParagraphs("@alice card stays."),
-      asTwoParagraphs("@bob news stays."),
-      asTwoParagraphs("@alice entity stays."),
+      asShortRoast("@alice youtube stays."),
+      asShortRoast("@bob shortlink stays."),
+      asShortRoast("@alice www stays."),
+      asShortRoast("@bob profile stays."),
+      asShortRoast("@alice card stays."),
+      asShortRoast("@bob news stays."),
+      asShortRoast("@alice entity stays."),
     ]);
     const { engine, client } = setup(llm);
     await engine.processEvent(message({ id: "on", senderId: alice.id, text: "!linkroast on" }));
@@ -557,13 +565,13 @@ describe("link roast mode", () => {
 
     expect(client.sent.map((row) => row.text)).toEqual([
       `@alice ${LINKROAST_ON_ACK}`,
-      asTwoParagraphs("@alice youtube stays."),
-      asTwoParagraphs("@bob shortlink stays."),
-      asTwoParagraphs("@alice www stays."),
-      asTwoParagraphs("@bob profile stays."),
-      asTwoParagraphs("@alice card stays."),
-      asTwoParagraphs("@bob news stays."),
-      asTwoParagraphs("@alice entity stays."),
+      asShortRoast("@alice youtube stays."),
+      asShortRoast("@bob shortlink stays."),
+      asShortRoast("@alice www stays."),
+      asShortRoast("@bob profile stays."),
+      asShortRoast("@alice card stays."),
+      asShortRoast("@bob news stays."),
+      asShortRoast("@alice entity stays."),
     ]);
     expect(llm.calls).toHaveLength(7);
     expect(llm.calls[0]?.[1]?.content ?? "").not.toContain("youtube.com");
@@ -604,7 +612,7 @@ describe("link roast mode", () => {
     expect(containsLink(event?.text)).toBe(false);
     expect(event?.linkSignals).toEqual({ urls: [], statusIds: [snowflake] });
 
-    const roast = asTwoParagraphs("@alice that preview is not a conversation.");
+    const roast = asShortRoast("@alice that preview is not a conversation.");
     const llm = new MockLlmClient(roast);
     const { engine, client } = setup(llm);
     await engine.processEvent(message({ id: "on", senderId: alice.id, text: "!linkroast on" }));
@@ -622,7 +630,7 @@ describe("link roast mode", () => {
       roast,
     ]);
     expect(llm.calls).toHaveLength(1);
-    expect(llm.calls[0]?.[1]?.content).toContain("(just the link)");
+    expect(llm.calls[0]?.[1]?.content).toContain("(no caption)");
     expect(llm.calls[0]?.[1]?.content ?? "").not.toContain(snowflake);
   });
 
@@ -668,11 +676,11 @@ describe("link roast mode", () => {
       }),
       start + LINKROAST_COOLDOWN_MS,
     );
-    expect(client.sent.at(-1)?.text).toBe(FIRST_FALLBACK);
+    expect(client.sent.at(-1)?.text).toBe(`@alice ${FIRST_FALLBACK}`);
   });
 
   it("does not roast a link or Sent a post replied to the bot", async () => {
-    const llm = new MockLlmClient(asTwoParagraphs("@alice should not be used"));
+    const llm = new MockLlmClient(asShortRoast("@alice should not be used"));
     const { engine, client, store } = setup(llm);
     await engine.processEvent(message({ id: "on", senderId: alice.id, text: "!linkroast on" }));
     const start = 11_000_000;
@@ -720,7 +728,7 @@ describe("link roast mode", () => {
     const start = 12_000_000;
     const roastCalls = () =>
       llm.calls.filter((call) =>
-        call.some((row) => row.content.includes("You write a brutal roast")),
+        call.some((row) => row.content.includes("You write one short vulgar roast")),
       );
 
     await engine.processEvent(
@@ -745,12 +753,12 @@ describe("link roast mode", () => {
     expect(store.getLinkroastLastMs(groupId, alice.id)).toBeUndefined();
     expect(store.getLinkroastLastMs(groupId, bob.id)).toBeUndefined();
     expect(client.sent.some((row) => row.text.includes("This is the ask answer."))).toBe(true);
-    expect(client.sent.some((row) => row.text === FIRST_FALLBACK)).toBe(false);
+    expect(client.sent.some((row) => row.text.includes(FIRST_FALLBACK))).toBe(false);
     expect(client.sent.some((row) => row.text.includes(snowflake))).toBe(false);
   });
 
   it("still roasts a plain link from a user", async () => {
-    const roast = asTwoParagraphs("@alice plain link stays.");
+    const roast = asShortRoast("@alice plain link stays.");
     const llm = new MockLlmClient(roast);
     const { engine, client } = setup(llm);
     await engine.processEvent(message({ id: "on", senderId: alice.id, text: "!linkroast on" }));
@@ -767,7 +775,7 @@ describe("link roast mode", () => {
       roast,
     ]);
     expect(llm.calls).toHaveLength(1);
-    expect(llm.calls[0]?.[0]?.content).toContain("You write a brutal roast");
+    expect(llm.calls[0]?.[0]?.content).toContain("You write one short vulgar roast");
   });
 
   it("is listed in the default help text and the readme command table", () => {
@@ -775,52 +783,149 @@ describe("link roast mode", () => {
     expect(loaded.help).toMatch(/!linkroast on/);
     expect(loaded.help).toMatch(/!linkroast off/);
     expect(loaded.help).toMatch(/Sent a post/);
-    expect(loaded.help).toMatch(/two-paragraph brutal roast/);
+    expect(loaded.help).toMatch(/one short vulgar roast, 1 or 2 sentences/);
     expect(loaded.help).toMatch(/No XP/);
     expect(loaded.help).toMatch(/Skips links replied to the bot or aimed at the bot/);
+    expect(loaded.help).toMatch(/One roast per message/);
     const readme = fs.readFileSync("README.md", "utf8");
     expect(readme).toMatch(
-      /\| `!linkroast on` \| Two-paragraph brutal roast of any link or shared post, no XP/,
+      /\| `!linkroast on` \| One short vulgar roast \(1–2 sentences, about 200 characters\) of any link or shared post, no XP/,
     );
-    expect(readme).toMatch(/two-paragraph brutal roast/);
+    expect(readme).toMatch(/about 200 characters/);
     expect(readme).toMatch(/no XP/);
-    expect(readme).toMatch(/canned two-paragraph roast instead, also with no XP/);
+    expect(readme).toMatch(/random short line from a pool of canned roasts, also with no XP/);
     expect(readme).toMatch(/Sent a post/);
     expect(readme).toMatch(/skips links replied to the bot or aimed at the bot/i);
     expect(readme).toMatch(/t\.co/);
     expect(readme).toMatch(/referenced_tweets/);
+    expect(readme).not.toMatch(/two-paragraph brutal roast/);
+  });
+
+  it("roasts several links in one message once", async () => {
+    const roast = asShortRoast("@alice two urls, one roast.");
+    const llm = new MockLlmClient([roast, asShortRoast("@alice should not be called.")]);
+    const { engine, client } = setup(llm);
+    await engine.processEvent(message({ id: "on", senderId: alice.id, text: "!linkroast on" }));
+    await engine.processEvent(
+      message({
+        id: "both",
+        senderId: alice.id,
+        text: "https://example.com/a and also https://news.example.com/b",
+      }),
+      14_000_000,
+    );
+    expect(llm.calls).toHaveLength(1);
+    expect(client.sent.map((row) => row.text)).toEqual([
+      `@alice ${LINKROAST_ON_ACK}`,
+      roast,
+    ]);
+  });
+
+  it("does not add a link roast when troll already replied to that message", async () => {
+    const llm = new MockLlmClient(asShortRoast("@alice the link roast should stay quiet."));
+    const { engine, client } = setup(llm);
+    await engine.processEvent(message({ id: "on", senderId: alice.id, text: "!linkroast on" }));
+    await engine.processEvent(message({ id: "troll", senderId: alice.id, text: "!troll @alice" }));
+    await engine.processEvent(
+      message({ id: "link", senderId: alice.id, text: "https://example.com/both" }),
+      15_000_000,
+    );
+    const roastCalls = llm.calls.filter((call) =>
+      call.some((row) => row.content.includes("You write one short vulgar roast")),
+    );
+    expect(roastCalls).toHaveLength(0);
+    expect(client.sent.some((row) => row.text.includes("the link roast should stay quiet"))).toBe(
+      false,
+    );
+    expect(client.sent.filter((row) => row.text.includes("https://"))).toHaveLength(0);
+    expect(client.sent.length).toBe(3);
+  });
+
+  it("passes the previous opener, angle, and token cap into the next completion", async () => {
+    const first = asShortRoast(
+      "@alice Holy shit, that domain is cooked. The bookmarks are a separate crime.",
+    );
+    const second = asShortRoast("@alice Your taste filed for bankruptcy.");
+    const llm = new MockLlmClient([first, second]);
+    const { engine } = setup(llm);
+    await engine.processEvent(message({ id: "on", senderId: alice.id, text: "!linkroast on" }));
+    const start = 16_000_000;
+    await engine.processEvent(
+      message({ id: "one", senderId: alice.id, text: "https://example.com/one" }),
+      start,
+    );
+    await engine.processEvent(
+      message({ id: "two", senderId: bob.id, text: "https://example.com/two" }),
+      start,
+    );
+    expect(llm.completeOptions[0]).toEqual({
+      temperature: LINKROAST_TEMPERATURE,
+      maxTokens: LINKROAST_MAX_TOKENS,
+    });
+    expect(llm.calls[0]?.[1]?.content).toMatch(/Roast angle:/);
+    expect(llm.calls[0]?.[1]?.content).toMatch(/Opener style:/);
+    expect(llm.calls[0]?.[1]?.content).not.toMatch(/Recent openers/);
+    const followup = llm.calls[1]?.[1]?.content ?? "";
+    expect(followup).toContain("Do not reuse these openers");
+    expect(followup).toContain("Holy shit, that domain is cooked.");
+    expect(followup).not.toContain("separate crime");
   });
 });
 
 describe("link roast copy", () => {
-  it("asks for two brutal paragraphs and forbids an XP suffix", () => {
-    expect(LINKROAST_SYSTEM_PROMPT).toMatch(/exactly two paragraphs/i);
-    expect(LINKROAST_SYSTEM_PROMPT).toMatch(/brutal/i);
+  it("asks for a short vulgar roast and does not prime the old lead-in", () => {
+    expect(LINKROAST_SYSTEM_PROMPT).toMatch(/1 or 2 short sentences/i);
+    expect(LINKROAST_SYSTEM_PROMPT).toMatch(/200 characters/);
+    expect(LINKROAST_SYSTEM_PROMPT).toMatch(/vulgar/i);
+    expect(LINKROAST_SYSTEM_PROMPT).toMatch(/never lead with the label/i);
+    expect(LINKROAST_SYSTEM_PROMPT).toMatch(/just dropped a link/i);
+    expect(LINKROAST_SYSTEM_PROMPT).not.toMatch(/Someone just dropped a link/i);
+    expect(LINKROAST_SYSTEM_PROMPT).not.toMatch(/exactly two paragraphs/i);
+    expect(LINKROAST_SYSTEM_PROMPT).not.toMatch(/unsolicited promo/i);
     expect(LINKROAST_SYSTEM_PROMPT).toMatch(
       /do not end the roast with XP, points, a score, or any gamification suffix/i,
     );
+    expect(LINKROAST_SYSTEM_PROMPT).toMatch(/protected class/i);
     expect(LINKROAST_SYSTEM_PROMPT).not.toMatch(/-1\s*xp/i);
-    expect(LINKROAST_SYSTEM_PROMPT).not.toMatch(/1 or 2 sentences/);
-    const messages = buildLinkroastMessages({ label: "@alice", latest: "look at this" });
-    expect(messages[1]?.content).toMatch(/brutal two-paragraph roast/i);
+    const messages = buildLinkroastMessages({
+      label: "@alice",
+      latest: "look at this",
+      angle: "Insult the destination.",
+      openerStyle: "Open on a swear. Not their name.",
+      recentOpeners: ["Holy shit, that domain is cooked."],
+    });
+    expect(messages[1]?.content).toMatch(/1 or 2 short sentences/i);
+    expect(messages[1]?.content).toMatch(/Do not start with the label/);
+    expect(messages[1]?.content).toMatch(/Insult the destination/);
+    expect(messages[1]?.content).toMatch(/Do not reuse these openers/);
+    expect(messages[1]?.content).toContain("Holy shit, that domain is cooked.");
+    expect(messages[1]?.content).not.toMatch(/brutal two-paragraph|unsolicited promo|without asking/i);
     expect(messages[1]?.content).toMatch(/XP, points, or score suffix/);
-    expect(messages[1]?.content).not.toMatch(/-1\s*xp/i);
   });
 
-  it("canned roasts are two paragraphs and carry no XP suffix", () => {
-    for (let i = 0; i < 6; i++) {
-      const text = linkroastFallback("@alice", () => (i + 0.01) / 6);
-      expect(text.split("\n\n")).toHaveLength(2);
-      expect(text).toContain("@alice");
+  it("canned roasts are short, vulgar, and do not share an opener", () => {
+    const seen = new Set<string>();
+    const firstWords = new Set<string>();
+    for (let i = 0; i < 24; i++) {
+      const text = linkroastFallback("@alice", () => (i + 0.01) / 24);
+      expect(text.length).toBeLessThanOrEqual(LINKROAST_MAX_CHARS);
+      expect(text.length).toBeGreaterThan(20);
+      expect(text.startsWith("@alice")).toBe(false);
+      expect(isStockLinkroastOpener(text)).toBe(false);
       expect(text).not.toMatch(/-?\d+\s*xp|\bxp\b|\d+\s*points?\b|\bpts\b/i);
+      expect(text).not.toMatch(/\n\n/);
       expect(sanitizeLinkroastReply(text, "@alice", [], () => 0)).toBe(text);
-      expect(text.length).toBeGreaterThan(180);
+      expect(seen.has(text)).toBe(false);
+      seen.add(text);
+      firstWords.add(text.split(/\s+/)[0] ?? "");
     }
+    expect(seen.size).toBe(24);
+    expect(firstWords.size).toBeGreaterThanOrEqual(16);
   });
 });
 
 describe("sanitizeLinkroastReply", () => {
-  it("strips snowflakes and URLs and keeps two paragraphs", () => {
+  it("strips snowflakes and URLs and keeps at most two sentences", () => {
     const text = sanitizeLinkroastReply(
       `${snowflake} posted https://www.youtube.com/watch?v=1 and https://x.com/alice/status/${snowflake} again. Second sentence stays. Third stays in the next paragraph.`,
       "@alice",
@@ -828,29 +933,82 @@ describe("sanitizeLinkroastReply", () => {
     );
     expect(text).not.toContain(snowflake);
     expect(text).not.toMatch(/https?:\/\//);
-    expect(text.toLowerCase()).toContain("@alice");
-    const [first, second] = text.split("\n\n");
-    expect(second).toBeTruthy();
-    expect(first).toMatch(/Second sentence stays/);
-    expect(second).toMatch(/Third stays/);
+    expect(text.toLowerCase()).not.toContain("@alice");
+    expect(text).toMatch(/Second sentence stays/);
+    expect(text).not.toMatch(/Third stays/);
+    expect(text.length).toBeLessThanOrEqual(LINKROAST_MAX_CHARS);
   });
 
-  it("drops a trailing score and a third paragraph", () => {
+  it("drops a trailing score, a stock lead-in, and anything after two sentences", () => {
     const text = sanitizeLinkroastReply(
-      "@alice the link is a billboard you rented. Nobody clapped.\n\nAsk before you paste the next one, or enjoy the silence.\n\nThis third paragraph is gone.\n\n-1 xp",
+      "@alice just dropped a link in here without asking. Your taste is actual dogshit. This second sentence stays. This fourth sentence is gone.\n\n-1 xp",
       "@alice",
     );
-    expect(text).toBe(
-      "@alice the link is a billboard you rented. Nobody clapped.\n\nAsk before you paste the next one, or enjoy the silence.",
-    );
-    expect(text).not.toMatch(/-1\s*xp|\bxp\b|\bpoints?\b/i);
-    expect(text).not.toContain("third paragraph");
+    expect(text).toBe("Your taste is actual dogshit. This second sentence stays.");
+    expect(text).not.toMatch(/dropped a link|unsolicited|-1\s*xp/i);
+    expect(text).not.toContain("fourth");
+    expect(text.length).toBeLessThanOrEqual(LINKROAST_MAX_CHARS);
   });
 
-  it("replaces a one-line reply, including a score suffix, with the canned roast", () => {
-    const text = sanitizeLinkroastReply("@alice your link is sad. -1 xp", "@alice", [], () => 0);
-    expect(text).toBe(FIRST_FALLBACK);
-    expect(text.split("\n\n")).toHaveLength(2);
+  it("keeps a short one-line reply and does not glue the label on the front", () => {
+    const text = sanitizeLinkroastReply("That domain is dogshit. -1 xp", "@alice", [], () => 0);
+    expect(text).toBe("That domain is dogshit.");
+    expect(text.startsWith("@alice")).toBe(false);
     expect(text).not.toMatch(/-?\d+\s*xp|\bxp\b|\d+\s*points?\b/i);
+  });
+
+  it("trims a long roast at a sentence boundary inside 200 characters", () => {
+    const text = sanitizeLinkroastReply(
+      `@alice ${"absolutely ".repeat(40)}gross.`,
+      "@alice",
+    );
+    expect(text.length).toBeLessThanOrEqual(LINKROAST_MAX_CHARS);
+    expect(text.length).toBeGreaterThan(20);
+    expect(text.endsWith("absolutely")).toBe(true);
+    expect(text).not.toContain("gross");
+    expect(text.endsWith("absolut")).toBe(false);
+  });
+});
+
+describe("link roast opener memory", () => {
+  it("keeps the last 20 openers per chat and forgets the rest", () => {
+    const memory = new LinkroastOpeners();
+    for (let i = 0; i < LINKROAST_OPENER_LIMIT + 5; i++) {
+      memory.remember("chat-a", `Opener ${i} is unique. The rest of roast ${i} stays out.`);
+    }
+    memory.remember("chat-b", "Other chat opener stays.");
+    const recent = memory.recent("chat-a");
+    expect(recent).toHaveLength(LINKROAST_OPENER_LIMIT);
+    expect(recent[0]).toBe("Opener 5 is unique.");
+    expect(recent.at(-1)).toBe(`Opener ${LINKROAST_OPENER_LIMIT + 4} is unique.`);
+    expect(recent.some((line) => line.includes("stays out"))).toBe(false);
+    expect(memory.recent("chat-b")).toEqual(["Other chat opener stays."]);
+  });
+});
+
+describe("link roast completion budget", () => {
+  it("sends a higher temperature and a low max_tokens", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const client = new OpenAiCompatibleClient({
+      apiKey: "test",
+      baseUrl: "https://api.x.ai/v1",
+      model: "grok-4.6",
+      fetchImpl: async (_input, init) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: "That domain is dogshit." } }] }),
+          { status: 200 },
+        );
+      },
+    });
+    const text = await client.complete(
+      buildLinkroastMessages({ label: "@alice", latest: "look" }),
+      { temperature: LINKROAST_TEMPERATURE, maxTokens: LINKROAST_MAX_TOKENS },
+    );
+    expect(text).toBe("That domain is dogshit.");
+    expect(bodies[0]?.temperature).toBe(LINKROAST_TEMPERATURE);
+    expect(bodies[0]?.max_tokens).toBe(LINKROAST_MAX_TOKENS);
+    expect(LINKROAST_TEMPERATURE).toBeGreaterThan(0.4);
+    expect(LINKROAST_MAX_TOKENS).toBeLessThanOrEqual(80);
   });
 });
