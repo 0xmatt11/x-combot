@@ -14,6 +14,8 @@ Other chat bots can kick and delete anyone's messages when those apps expose tho
 - `!cheese` posts a few kitten photos and a few cheese photos (separate images, not one combined picture). Search is DuckDuckGo, then Bing, then Reddit. Extra words are ignored. It does not open grok.com/imagine and it does not call api.x.ai.
 - `!meow` posts one random cute kitten photo. `!meow 5` posts that many in one message (max 100; a higher count is clamped and the bot says so). A bad count gets a short usage hint. Cataas is tried first (a still tagged kitten and cute). If that fails, it uses the Wikimedia bank (`config/kitten-bank.txt`). The post is the image only. It does not open grok.com/imagine and it does not call api.x.ai.
 - `!milady` posts one random Milady meme from the memedepot bank (`config/milady-bank.txt`). `!milady 5` posts that many in one message (max 100; a higher count is clamped and the bot says so). A bad count gets a short usage hint. The post is the image only. A group message that contains `milady` in any case posts that same single still. The check is a substring match and does not call a model. `MILADY_AUTO_ENABLED=false` turns the automatic post off. `MILADY_AUTO_COOLDOWN_SEC` (default 60, `0` disables the wait) limits how often one chat gets it. It does not open grok.com/imagine and it does not call api.x.ai.
+- Saying `momo` as its own word, in any case, replies `Did somebody mention momo?` and one picture from `assets/momo`. The check is a word-boundary match and does not call a model. `MOMO_AUTO_ENABLED=false` turns it off. `MOMO_AUTO_COOLDOWN_SEC` (default 60, `0` disables the wait) limits how often one chat gets it. `MOMO_IMAGES_DIR` overrides the picture folder. That folder is read again each time a picture is sent.
+- Yeag mirror: saying `yeag` as its own word, in any case, posts the plain text `yeag`. The check is a word-boundary match and does not call a model. The bot's own `yeag` does not mirror again. `YEAG_MIRROR_ENABLED=false` turns yeag mirror off. `YEAG_MIRROR_COOLDOWN_SEC` (default 10, `0` disables the wait) limits how often one chat gets it.
 - `!fathom` posts one random Fathom Lines NFT image from contract `0xce62f2a3F0aB5B5f0f5c71313CDE70d96E14DE23`. The lookup is OpenSea (public GraphQL by default, or the REST NFT endpoint when `OPENSEA_API_KEY` is set). The art is SVG and is rasterized to PNG before upload. The post is the image only. Extra words are ignored. It does not open grok.com/imagine and it does not call api.x.ai.
 - `!darwin`, `!lastwords`, `!obituary`, and `!finalboss` each post one canned cartoon line. Fiction only: Looney-Tunes physics, a fake last line, a roast obituary, or a video-game boss vignette. They do not describe real-world methods, do not call the LLM, and do not cost XP.
 - Optional adult photos: `!boobs`, `!ass`, `!booty` (`!booties` is an alias of `!booty`). Off until `BOOBS_ENABLED=true`. They use the saved imagine-public bank (`BOOBS_IMAGINE_APP` and the `BOOBS_IMAGINE_PUBLIC_*` URL lists), including each command's mp4 bank. `!ass` / `!booty` stills rotate through `BOOBS_IMAGINE_PUBLIC_BOOTY_URLS`. If that bank is empty or exhausted, image search runs. They do not open grok.com/imagine and they do not call api.x.ai image generation. `!imagine` and `!video` still use the Chrome session.
@@ -529,6 +531,22 @@ The process reads that file at startup. Optional `MILADY_EXTRA_URLS` adds more `
 The stills that downloaded share as few messages as the conversation allows. If the bank is empty, the bot says so and posts no pictures. A still that will not download or upload is skipped. A 429 or 402 stops the rest. If every still in the burst fails, the bot says so in a short reply to the requester. It does not post the image URL.
 
 `!milady` does not open https://grok.com/imagine, does not `POST` `https://api.x.ai/v1/images/generations`, and does not use `XAI_API_KEY`. It does not call OpenSea. It stays available when `!boobs` is off.
+
+## Momo
+
+A group message that contains `momo` as its own word, in any case (`Momo`, `MOMO`, `@momo`, `momo!`), gets one reply: the text `Did somebody mention momo?` and one picture. `momoney` does not match. The check is a word-boundary regular expression in this process. It does not call a model and it does not use LLM tokens.
+
+The pictures ship in `assets/momo` (`momo-01.jpg` through `momo-11.jpg`). `MOMO_IMAGES_DIR` points at a different folder when set. The folder is read again each time a picture is sent, so a file added there is used without a restart. Any `.jpg`, `.jpeg`, `.png`, `.gif`, or `.webp` in that folder can be chosen. The same chat does not get the same file twice in a row when another file is available. A missing or empty folder logs a warning and posts the text only. It does not crash.
+
+The picture is uploaded the same way `!milady` uploads a still. In encrypted Chat the reply is under the triggering message and the text is exactly `Did somebody mention momo?`. Classic group DMs have no reply field, so the message tags `@handle` and then that same sentence.
+
+An explicit command (`!` or `/` at the start) does not trigger it. The bot's own messages never trigger it. A soft-muted member who is not an admin does not trigger it; that message is still deleted the same way as any other muted message. Admins keep the same mute exception as other replies. Each chat waits `MOMO_AUTO_COOLDOWN_SEC` seconds (default 60) before another automatic reply. `0` disables that wait. `MOMO_AUTO_ENABLED=false` turns it off. A message that also says `milady` can still post a Milady still. Each of those replies happens at most once for that message.
+
+## Yeag mirror
+
+A group message that contains `yeag` as its own word, in any case (`YEAG`, `Yeag`, `yEaG`), gets the plain text `yeag` back in that chat. `yeager` does not match. The check is a word-boundary regular expression in this process. It does not call a model and it does not use LLM tokens.
+
+The bot's own messages never mirror, so the posted `yeag` does not trigger another one. A soft-muted member who is not an admin does not trigger it. Admins keep the same mute exception as other replies. Each chat waits `YEAG_MIRROR_COOLDOWN_SEC` seconds (default 10) before another mirror. `0` disables that wait. `YEAG_MIRROR_ENABLED=false` turns yeag mirror off. One message is mirrored at most once.
 
 ## Fathom Lines
 

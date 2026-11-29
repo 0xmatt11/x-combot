@@ -115,6 +115,20 @@ import {
 } from "./milady.js";
 import { decideMiladyAuto, DEFAULT_MILADY_AUTO_COOLDOWN_SEC } from "./milady-auto.js";
 import {
+  decideMomoAuto,
+  defaultMomoImagesDir,
+  MomoImageLibrary,
+  momoReplyCaption,
+  MOMO_REPLY_TEXT,
+  readMomoImage,
+  DEFAULT_MOMO_AUTO_COOLDOWN_SEC,
+} from "./momo-auto.js";
+import {
+  decideYeagMirror,
+  DEFAULT_YEAG_MIRROR_COOLDOWN_SEC,
+  YEAG_MIRROR_TEXT,
+} from "./yeag-mirror.js";
+import {
   createMeowLookup,
   isSafeMeowImageUrl,
   MEOW_CAPPED,
@@ -379,6 +393,29 @@ export interface EngineDeps {
     cooldownSec?: number;
   };
   /**
+   * Automatic reply when a group message contains "momo" as its own word.
+   * Posts "Did somebody mention momo?" and one local image. The match is a
+   * word-boundary check, not a model call. `enabled` defaults to on.
+   * `cooldownSec` defaults to 60. `0` disables the wait. `imagesDir` defaults
+   * to the bundled `assets/momo` folder and is listed again on each send.
+   * An explicit command does not use this.
+   */
+  momoAuto?: {
+    enabled?: boolean;
+    cooldownSec?: number;
+    imagesDir?: string;
+  };
+  /**
+   * Yeag mirror. A group message that contains "yeag" as its own word posts
+   * the plain text "yeag". The match is a word-boundary check, not a model call.
+   * `enabled` defaults to on. `cooldownSec` defaults to 10. `0` disables the wait.
+   * The bot's own "yeag" does not mirror again.
+   */
+  yeagMirror?: {
+    enabled?: boolean;
+    cooldownSec?: number;
+  };
+  /**
    * Cataas kitten lookup for `!meow` and `!meow N`, with the Wikimedia bank as fallback.
    * Absent means the engine builds the default client on first use from
    * `meowUrls`, or from `config/kitten-bank.txt` when that list was not passed.
@@ -596,6 +633,18 @@ export class ModerationEngine {
    * Memory only: a restart clears the wait. Explicit `!milady` does not write here.
    */
   private readonly miladyAutoAt = new Map<string, number>();
+  /**
+   * Last automatic momo reply per conversation, epoch ms.
+   * Memory only: a restart clears the wait. An explicit command does not write here.
+   */
+  private readonly momoAutoAt = new Map<string, number>();
+  /** Built on the first momo mention. Lists `imagesDir` again on each choice. */
+  private momoLibrary?: MomoImageLibrary;
+  /**
+   * Last yeag mirror per conversation, epoch ms.
+   * Memory only: a restart clears the wait. The bot's own "yeag" does not write here.
+   */
+  private readonly yeagMirrorAt = new Map<string, number>();
   /** Recent link-roast openers per chat. The next prompt is told not to reuse them. */
   private readonly linkroastOpeners = new LinkroastOpeners();
   /** Message ids that already received a link roast in this process. */
@@ -816,7 +865,10 @@ export class ModerationEngine {
       this.rememberEventMembers(event);
       // A queue file is a command, not a chat mention. `!milady` there stays
       // on the command path and must not also take the automatic post.
+      // Each of these runs at most once for this message.
       await this.maybeAutoMilady(event, senderIsAdmin, actions, nowMs);
+      await this.maybeAutoMomo(event, senderIsAdmin, actions, nowMs);
+      await this.maybeYeagMirror(event, senderIsAdmin, actions, nowMs);
     }
 
     const vote = parseLevelVote(event.text);
@@ -4040,6 +4092,170 @@ export class ModerationEngine {
     const configured = this.deps.miladyAuto?.cooldownSec;
     if (configured === undefined || !Number.isFinite(configured) || configured < 0) {
       return DEFAULT_MILADY_AUTO_COOLDOWN_SEC;
+    }
+    return configured;
+  }
+
+  /**
+   * "Did somebody mention momo?" plus one local still, when the message
+   * contains "momo" as its own word and is not an explicit command.
+   * Soft-muted members are skipped here so the mute path can delete the
+   * message without also posting. The match does not call a model.
+   * One message posts at most once. A message that also says milady can
+   * still take the Milady path.
+   */
+  private async maybeAutoMomo(
+    event: DmEvent,
+    senderIsAdmin: boolean,
+    actions: EngineActions,
+    nowMs: number,
+  ): Promise<void> {
+    try {
+      const senderId = event.senderId;
+      if (
+        senderId &&
+        !senderIsAdmin &&
+        this.store.isMuted(event.conversationId, senderId, nowMs)
+      ) {
+        return;
+      }
+      const decision = decideMomoAuto({
+        text: event.text,
+        senderId,
+        botUserId: this.config.botUserId,
+        enabled: this.momoAutoEnabled(),
+        cooldownSec: this.momoAutoCooldownSec(),
+        lastTriggerMs: this.momoAutoAt.get(event.conversationId),
+        nowMs,
+      });
+      if (!decision.trigger) return;
+      this.momoAutoAt.set(event.conversationId, nowMs);
+      await this.postMomoMention(event, actions);
+    } catch (error) {
+      const detail = redactSecrets(error instanceof Error ? error.message : String(error));
+      log.warn(`momo auto-reply failed conversation=${event.conversationId}: ${detail}`);
+    }
+  }
+
+  private momoAutoEnabled(): boolean {
+    return this.deps.momoAuto?.enabled !== false;
+  }
+
+  private momoAutoCooldownSec(): number {
+    const configured = this.deps.momoAuto?.cooldownSec;
+    if (configured === undefined || !Number.isFinite(configured) || configured < 0) {
+      return DEFAULT_MOMO_AUTO_COOLDOWN_SEC;
+    }
+    return configured;
+  }
+
+  private momoImages(): MomoImageLibrary {
+    this.momoLibrary ??= new MomoImageLibrary(
+      this.deps.momoAuto?.imagesDir ?? defaultMomoImagesDir(),
+      () => this.nextRandom(),
+    );
+    return this.momoLibrary;
+  }
+
+  /** One reply. The image uses the same native upload path as `!milady`. */
+  private async postMomoMention(event: DmEvent, actions: EngineActions): Promise<void> {
+    const conversationId = event.conversationId;
+    let caption: MediaCaption = { text: MOMO_REPLY_TEXT };
+    try {
+      const address = await this.commandCaption(event);
+      caption = momoReplyCaption({
+        label: address?.text,
+        username: address?.mention?.username,
+        replyTo: address?.replyTo,
+      });
+    } catch (error) {
+      const detail = redactSecrets(error instanceof Error ? error.message : String(error));
+      log.warn(`momo caption failed conversation=${conversationId}: ${detail}`);
+    }
+
+    const library = this.momoImages();
+    const file = library.choose(conversationId);
+    const image = file ? readMomoImage(file) : undefined;
+    if (image) {
+      try {
+        await this.client.sendImage(conversationId, {
+          url: image.url,
+          bytes: image.bytes,
+          mimeType: image.mimeType,
+          caption,
+        });
+        library.noteSent(conversationId, image.path);
+        log.info(`momo posted native image conversation=${conversationId} file=${image.filename}`);
+        return;
+      } catch (error) {
+        const detail = redactSecrets(error instanceof Error ? error.message : String(error));
+        log.warn(
+          `momo native attach failed conversation=${conversationId} file=${image.filename}; posting text only (${detail})`,
+        );
+      }
+    }
+    await this.sendMomoText(conversationId, caption, actions);
+  }
+
+  private async sendMomoText(
+    conversationId: string,
+    caption: MediaCaption,
+    actions: EngineActions,
+  ): Promise<void> {
+    await this.client.sendMessage(conversationId, caption.text, caption);
+    actions.replies.push(caption.text);
+  }
+
+  /**
+   * Yeag mirror. One plain "yeag" when the message contains that word.
+   * The bot's own messages are skipped so the reply cannot mirror again.
+   * Soft-muted members are skipped so the mute path can delete the message
+   * without also posting. The match does not call a model.
+   * One message posts at most once.
+   */
+  private async maybeYeagMirror(
+    event: DmEvent,
+    senderIsAdmin: boolean,
+    actions: EngineActions,
+    nowMs: number,
+  ): Promise<void> {
+    try {
+      const senderId = event.senderId;
+      if (
+        senderId &&
+        !senderIsAdmin &&
+        this.store.isMuted(event.conversationId, senderId, nowMs)
+      ) {
+        return;
+      }
+      const decision = decideYeagMirror({
+        text: event.text,
+        senderId,
+        botUserId: this.config.botUserId,
+        enabled: this.yeagMirrorEnabled(),
+        cooldownSec: this.yeagMirrorCooldownSec(),
+        lastTriggerMs: this.yeagMirrorAt.get(event.conversationId),
+        nowMs,
+      });
+      if (!decision.trigger) return;
+      this.yeagMirrorAt.set(event.conversationId, nowMs);
+      await this.client.sendMessage(event.conversationId, YEAG_MIRROR_TEXT);
+      actions.replies.push(YEAG_MIRROR_TEXT);
+      log.info(`yeag mirror posted conversation=${event.conversationId}`);
+    } catch (error) {
+      const detail = redactSecrets(error instanceof Error ? error.message : String(error));
+      log.warn(`yeag mirror failed conversation=${event.conversationId}: ${detail}`);
+    }
+  }
+
+  private yeagMirrorEnabled(): boolean {
+    return this.deps.yeagMirror?.enabled !== false;
+  }
+
+  private yeagMirrorCooldownSec(): number {
+    const configured = this.deps.yeagMirror?.cooldownSec;
+    if (configured === undefined || !Number.isFinite(configured) || configured < 0) {
+      return DEFAULT_YEAG_MIRROR_COOLDOWN_SEC;
     }
     return configured;
   }
