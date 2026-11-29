@@ -234,6 +234,10 @@ describe("parseCommand", () => {
   it("parses !milady with an optional picture count", () => {
     expect(parseCommand("!milady")).toEqual({ name: "milady" });
     expect(parseCommand("!MILADY")).toEqual({ name: "milady" });
+    expect(parseCommand("!Milady")).toEqual({ name: "milady" });
+    expect(parseCommand("!MiLaDy")).toEqual({ name: "milady" });
+    expect(parseCommand("/Milady")).toEqual({ name: "milady" });
+    expect(parseCommand("!Milady 2")).toEqual({ name: "milady", count: 2 });
     expect(parseCommand("  /milady  ")).toEqual({ name: "milady" });
     expect(parseCommand("!milady 1")).toEqual({ name: "milady", count: 1 });
     expect(parseCommand("/milady 5")).toEqual({ name: "milady", count: 5 });

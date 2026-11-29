@@ -188,9 +188,12 @@ describe("!milady engine", () => {
     fetchImage?: boolean;
     miladyUrls?: readonly string[];
     useDefaultLookup?: boolean;
+    miladyAuto?: { enabled?: boolean; cooldownSec?: number };
+    llm?: import("../src/llm/client.js").LlmClient;
   }): {
     engine: ModerationEngine;
     client: MockXClient;
+    store: Store;
     lookupCalls: number;
     imagineCalls: number;
     fetchedUrls: string[];
@@ -209,8 +212,9 @@ describe("!milady engine", () => {
     };
     let imagineCalls = 0;
     const fetchedUrls: string[] = [];
-    const engine = new ModerationEngine(store, client, runtime(), undefined, {
+    const engine = new ModerationEngine(store, client, runtime(), options?.llm, {
       ...(options?.useDefaultLookup ? { miladyUrls: options.miladyUrls ?? [IMAGE, OTHER] } : { milady: lookup }),
+      ...(options?.miladyAuto ? { miladyAuto: options.miladyAuto } : {}),
       fetchImage:
         options?.fetchImage === false
           ? undefined
@@ -228,6 +232,7 @@ describe("!milady engine", () => {
     return {
       engine,
       client,
+      store,
       fetchedUrls,
       get lookupCalls() {
         return lookupCalls;
@@ -561,6 +566,11 @@ describe("!milady engine", () => {
     expect(help).toMatch(/Bare !milady posts one/);
     expect(help).toMatch(/one message/);
     expect(help).toMatch(/Image only/);
+    expect(help).toMatch(/any case/);
+    expect(help).toMatch(/miladys/);
+    expect(help).toMatch(/MILADY_AUTO_ENABLED=false/);
+    expect(help).toMatch(/MILADY_AUTO_COOLDOWN_SEC/);
+    expect(help).toMatch(/default 60/);
     const media = help.split("Games:")[0] ?? "";
     expect(media).toMatch(/!milady/);
     const readme = fs.readFileSync("README.md", "utf8");
@@ -577,11 +587,221 @@ describe("!milady engine", () => {
     expect(section).toMatch(/memedepot\.com\/d\/milady/);
     expect(section).toMatch(/399/);
     expect(section).toMatch(/MILADY_EXTRA_URLS/);
+    expect(section).toMatch(/MILADY_AUTO_ENABLED/);
+    expect(section).toMatch(/MILADY_AUTO_COOLDOWN_SEC/);
+    expect(section).toMatch(/substring/);
+    expect(section).toMatch(/does not call a model/);
+    expect(section).toMatch(/not posted twice/);
     expect(section).toMatch(/does not post the image URL/i);
     expect(section).not.toMatch(/gql\.opensea\.io|itemsByQuery|OPENSEA_API_KEY/i);
     const overview = readme.split("## What X will not do")[0] ?? "";
     expect(overview).toMatch(/`!milady 5`/);
     expect(overview).toMatch(/max 100/);
+  });
+});
+
+describe("auto-milady", () => {
+  const stores: Store[] = [];
+
+  afterEach(() => {
+    for (const store of stores) store.close();
+    stores.length = 0;
+  });
+
+  function setup(options?: {
+    miladyAuto?: { enabled?: boolean; cooldownSec?: number };
+    llmCalls?: { count: number };
+  }): {
+    engine: ModerationEngine;
+    client: MockXClient;
+    store: Store;
+    lookupCalls: number;
+  } {
+    const store = new Store(":memory:");
+    stores.push(store);
+    const client = new MockXClient();
+    let lookupCalls = 0;
+    const llm = options?.llmCalls
+      ? {
+          async complete() {
+            options.llmCalls!.count += 1;
+            throw new Error("auto-milady must not call the model");
+          },
+        }
+      : undefined;
+    const engine = new ModerationEngine(store, client, runtime(), llm, {
+      milady: {
+        async randomImage() {
+          lookupCalls += 1;
+          return { url: IMAGE };
+        },
+      },
+      ...(options?.miladyAuto ? { miladyAuto: options.miladyAuto } : {}),
+      fetchImage: async () => ({ bytes: Uint8Array.from([1, 2, 3]), mimeType: "image/png" }),
+      imagine: {
+        async generate() {
+          throw new Error("auto-milady must not call Imagine");
+        },
+      },
+    });
+    return {
+      engine,
+      client,
+      store,
+      get lookupCalls() {
+        return lookupCalls;
+      },
+    };
+  }
+
+  it("posts one still for a case-insensitive mention and does not call a model", async () => {
+    const llmCalls = { count: 0 };
+    const rig = setup({ llmCalls, miladyAuto: { cooldownSec: 0 } });
+    const now = 1_700_000_000_000;
+    const hits = [
+      ["hit-1", "milady"],
+      ["hit-2", "I love Milady"],
+      ["hit-3", "MILADYS"],
+    ] as const;
+    for (const [index, [id, text]] of hits.entries()) {
+      await rig.engine.processEvent(message({ id, senderId: alice.id, text }), now + index);
+    }
+    expect(llmCalls.count).toBe(0);
+    expect(rig.lookupCalls).toBe(3);
+    expect(rig.client.images).toHaveLength(3);
+    expect(rig.client.images.every((image) => image.url === IMAGE && image.caption === "@alice")).toBe(true);
+    expect(rig.client.sent).toHaveLength(0);
+  });
+
+  it("does not post a second still when the message is already !milady", async () => {
+    const rig = setup();
+    const now = 1_700_000_000_000;
+    await rig.engine.processEvent(message({ id: "cmd-1", senderId: alice.id, text: "!Milady" }), now);
+    await rig.engine.processEvent(message({ id: "cmd-2", senderId: alice.id, text: "/MILADY" }), now);
+    await rig.engine.processEvent(message({ id: "cmd-3", senderId: alice.id, text: "!milady 2" }), now);
+    expect(rig.lookupCalls).toBe(4);
+    expect(rig.client.images).toHaveLength(4);
+    expect(rig.client.imageBatches).toHaveLength(1);
+    expect(rig.client.imageBatches[0]?.urls).toEqual([IMAGE, IMAGE]);
+  });
+
+  it("tags the sender in a classic group and reply-threads in encrypted Chat", async () => {
+    const rig = setup();
+    await rig.engine.processEvent(
+      message({ id: "classic", senderId: alice.id, text: "hello milady" }),
+    );
+    expect(rig.client.images[0]).toMatchObject({ caption: "@alice", mention: "alice" });
+    expect(rig.client.images[0]?.replyToSequenceId).toBeUndefined();
+
+    rig.store.authorizeChat(chatGroupId);
+    const images: { url?: string; caption?: import("../src/types.js").MediaCaption }[] = [];
+    const chat = {
+      sendImage: async (
+        _conversationId: string,
+        image: { url?: string; caption?: import("../src/types.js").MediaCaption },
+      ) => {
+        images.push(image);
+        return { dmEventId: "img-auto", dmConversationId: chatGroupId };
+      },
+      sendText: async () => {
+        throw new Error("auto-milady image must not fall back to text");
+      },
+    } as unknown as import("../src/chat/service.js").ChatService;
+    const engine = new ModerationEngine(rig.store, new RoutedXClient(new MockXClient(), chat), runtime(), undefined, {
+      milady: {
+        async randomImage() {
+          return { url: IMAGE };
+        },
+      },
+      fetchImage: async () => ({ bytes: Uint8Array.from([9, 9, 9]), mimeType: "image/png" }),
+    });
+    await engine.processEvent(
+      message({
+        id: "chat-auto",
+        senderId: alice.id,
+        text: "Milady maker",
+        conversationId: chatGroupId,
+        sequenceId: "88",
+        encodedEvent: "blob-auto",
+      }),
+    );
+    expect(images).toHaveLength(1);
+    expect(images[0]?.caption).toEqual({
+      text: "@alice",
+      mention: { username: "alice", start: 0, end: 6 },
+      replyTo: {
+        sequenceId: "88",
+        senderId: alice.id,
+        previewText: "Milady maker",
+        rawEvent: "blob-auto",
+      },
+    });
+  });
+
+  it("skips the bot's own messages and a soft-muted member", async () => {
+    const rig = setup();
+    const now = 1_700_000_000_000;
+    await rig.engine.processEvent(
+      message({ id: "self", senderId: "bot-1", sender: { id: "bot-1", username: "miladybot" }, text: "milady" }),
+      now,
+    );
+    rig.store.mute(groupId, alice.id, now + 60_000, "mute");
+    await rig.engine.processEvent(message({ id: "muted", senderId: alice.id, text: "miladys" }), now);
+    expect(rig.lookupCalls).toBe(0);
+    expect(rig.client.images).toHaveLength(0);
+
+    rig.store.unmute(groupId, alice.id);
+    await rig.engine.processEvent(
+      message({
+        id: "owner",
+        senderId: "u-owner",
+        sender: { id: "u-owner", username: "owner" },
+        text: "milady",
+      }),
+      now,
+    );
+    rig.store.mute(groupId, "u-owner", now + 60_000, "mute");
+    await rig.engine.processEvent(
+      message({
+        id: "owner-muted",
+        senderId: "u-owner",
+        sender: { id: "u-owner", username: "owner" },
+        text: "MILADY",
+      }),
+      now + 120_000,
+    );
+    expect(rig.lookupCalls).toBe(2);
+  });
+
+  it("waits out the per-chat cooldown and still runs an explicit !milady", async () => {
+    const rig = setup({ miladyAuto: { cooldownSec: 60 } });
+    const now = 1_700_000_000_000;
+    const otherGroup = "1578398451921985539";
+    await rig.engine.processEvent(message({ id: "cool-1", senderId: alice.id, text: "milady" }), now);
+    await rig.engine.processEvent(
+      message({ id: "cool-other", senderId: alice.id, text: "milady", conversationId: otherGroup }),
+      now,
+    );
+    await rig.engine.processEvent(message({ id: "cool-2", senderId: alice.id, text: "MILADYS" }), now + 1_000);
+    await rig.engine.processEvent(message({ id: "cool-cmd", senderId: alice.id, text: "!milady" }), now + 2_000);
+    expect(rig.lookupCalls).toBe(3);
+    await rig.engine.processEvent(message({ id: "cool-3", senderId: alice.id, text: "Milady" }), now + 60_000);
+    expect(rig.lookupCalls).toBe(4);
+    expect(rig.client.images).toHaveLength(4);
+  });
+
+  it("posts on every mention when the cooldown is 0, and posts nothing when the switch is off", async () => {
+    const open = setup({ miladyAuto: { cooldownSec: 0 } });
+    const now = 1_700_000_000_000;
+    await open.engine.processEvent(message({ id: "open-1", senderId: alice.id, text: "milady" }), now);
+    await open.engine.processEvent(message({ id: "open-2", senderId: alice.id, text: "milady" }), now);
+    expect(open.lookupCalls).toBe(2);
+
+    const off = setup({ miladyAuto: { enabled: false } });
+    await off.engine.processEvent(message({ id: "off-1", senderId: alice.id, text: "milady" }), now);
+    await off.engine.processEvent(message({ id: "off-2", senderId: alice.id, text: "!milady" }), now);
+    expect(off.lookupCalls).toBe(1);
+    expect(off.client.images).toHaveLength(1);
   });
 });
 
@@ -608,6 +828,36 @@ describe("milady env", () => {
       else process.env.OPENSEA_API_KEY = previousKey;
       if (previousExtra === undefined) delete process.env.MILADY_EXTRA_URLS;
       else process.env.MILADY_EXTRA_URLS = previousExtra;
+    }
+  });
+
+  it("reads the auto-milady switch and per-chat cooldown", () => {
+    process.env.BOT_OWNER_ID = process.env.BOT_OWNER_ID ?? "1";
+    const previousEnabled = process.env.MILADY_AUTO_ENABLED;
+    const previousCooldown = process.env.MILADY_AUTO_COOLDOWN_SEC;
+    try {
+      delete process.env.MILADY_AUTO_ENABLED;
+      delete process.env.MILADY_AUTO_COOLDOWN_SEC;
+      expect(loadEnv(true).miladyAutoEnabled).toBeUndefined();
+      expect(loadEnv(true).miladyAutoCooldownSec).toBeUndefined();
+      process.env.MILADY_AUTO_ENABLED = "false";
+      process.env.MILADY_AUTO_COOLDOWN_SEC = "0";
+      expect(loadEnv(true).miladyAutoEnabled).toBe(false);
+      expect(loadEnv(true).miladyAutoCooldownSec).toBe(0);
+      process.env.MILADY_AUTO_ENABLED = "yes";
+      process.env.MILADY_AUTO_COOLDOWN_SEC = "120";
+      expect(loadEnv(true).miladyAutoEnabled).toBe(true);
+      expect(loadEnv(true).miladyAutoCooldownSec).toBe(120);
+      process.env.MILADY_AUTO_ENABLED = "maybe";
+      expect(() => loadEnv(true)).toThrow(/MILADY_AUTO_ENABLED/);
+      process.env.MILADY_AUTO_ENABLED = "true";
+      process.env.MILADY_AUTO_COOLDOWN_SEC = "-1";
+      expect(() => loadEnv(true)).toThrow(/MILADY_AUTO_COOLDOWN_SEC/);
+    } finally {
+      if (previousEnabled === undefined) delete process.env.MILADY_AUTO_ENABLED;
+      else process.env.MILADY_AUTO_ENABLED = previousEnabled;
+      if (previousCooldown === undefined) delete process.env.MILADY_AUTO_COOLDOWN_SEC;
+      else process.env.MILADY_AUTO_COOLDOWN_SEC = previousCooldown;
     }
   });
 });
