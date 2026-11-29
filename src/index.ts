@@ -16,7 +16,6 @@ import { readBuildVersion, RuntimeHealth } from "./bot/status.js";
 import { createAdultVisionJudge } from "./bot/adult-vision.js";
 import { fetchAdultImage } from "./bot/image-fetch.js";
 import { defaultMiladyBankPath, loadMiladyMemeBank } from "./bot/milady.js";
-import { defaultMomoImagesDir } from "./bot/momo-auto.js";
 import { defaultMeowBankPath, loadMeowBank } from "./bot/meow.js";
 import { createImageSearch } from "./bot/image-search.js";
 import { createUserFacingImagine } from "./bot/imagine-backend.js";
@@ -260,21 +259,6 @@ async function main(): Promise<void> {
       ? `Auto-milady is on (per-chat cooldown ${miladyAutoCooldown}s). A message containing milady posts the same still as bare !milady. No model call.`
       : "Auto-milady is off (MILADY_AUTO_ENABLED=false). !milady still works.",
   );
-  const momoImagesDir = env.momoImagesDir ?? defaultMomoImagesDir();
-  const momoAutoOn = env.momoAutoEnabled !== false;
-  const momoAutoCooldown = env.momoAutoCooldownSec ?? 60;
-  log.info(
-    momoAutoOn
-      ? `Auto-momo is on (per-chat cooldown ${momoAutoCooldown}s). A message containing momo replies "Did somebody mention momo?" and one local image. No model call. Images: ${momoImagesDir}.`
-      : "Auto-momo is off (MOMO_AUTO_ENABLED=false).",
-  );
-  const yeagMirrorOn = env.yeagMirrorEnabled !== false;
-  const yeagMirrorCooldown = env.yeagMirrorCooldownSec ?? 10;
-  log.info(
-    yeagMirrorOn
-      ? `Yeag mirror is on (per-chat cooldown ${yeagMirrorCooldown}s). A message containing yeag posts yeag. No model call.`
-      : "Yeag mirror is off (YEAG_MIRROR_ENABLED=false).",
-  );
   const meowUrls = loadMeowBank({ bankPath: defaultMeowBankPath() });
   log.info(`!meow kitten bank loaded (${meowUrls.length} stills). Cataas is tried first.`);
 
@@ -313,15 +297,6 @@ async function main(): Promise<void> {
       miladyAuto: {
         ...(env.miladyAutoEnabled !== undefined ? { enabled: env.miladyAutoEnabled } : {}),
         ...(env.miladyAutoCooldownSec !== undefined ? { cooldownSec: env.miladyAutoCooldownSec } : {}),
-      },
-      momoAuto: {
-        imagesDir: momoImagesDir,
-        ...(env.momoAutoEnabled !== undefined ? { enabled: env.momoAutoEnabled } : {}),
-        ...(env.momoAutoCooldownSec !== undefined ? { cooldownSec: env.momoAutoCooldownSec } : {}),
-      },
-      yeagMirror: {
-        ...(env.yeagMirrorEnabled !== undefined ? { enabled: env.yeagMirrorEnabled } : {}),
-        ...(env.yeagMirrorCooldownSec !== undefined ? { cooldownSec: env.yeagMirrorCooldownSec } : {}),
       },
       meowUrls,
       fetchImage: fetchAdultImage,
