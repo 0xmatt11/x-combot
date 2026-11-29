@@ -412,6 +412,17 @@ export interface Env {
    */
   miladyExtraUrls?: string[];
   /**
+   * When false, a chat message that contains "milady" does not post a meme.
+   * `!milady` still works. Unset means on.
+   */
+  miladyAutoEnabled?: boolean;
+  /**
+   * Seconds before the same chat can auto-post another Milady meme.
+   * Unset means 60. `0` posts on every matching message.
+   * Does not apply to an explicit `!milady`.
+   */
+  miladyAutoCooldownSec?: number;
+  /**
    * Still parsed (`imagine` or `search`) so an existing `.env` does not fail
    * startup. Adult commands ignore it. They use the saved imagine-public bank,
    * then search, and do not call Imagine.
@@ -550,6 +561,8 @@ export function loadEnv(requireOwner = true): Env {
     boobsSearchApiKey: optional("BOOBS_SEARCH_API_KEY"),
     openseaApiKey: optional("OPENSEA_API_KEY"),
     miladyExtraUrls: optionalMiladyExtraUrls("MILADY_EXTRA_URLS"),
+    miladyAutoEnabled: optionalBool("MILADY_AUTO_ENABLED"),
+    miladyAutoCooldownSec: optionalNonNegativeInt("MILADY_AUTO_COOLDOWN_SEC"),
     boobsImageProvider: optionalAdultImageProvider("BOOBS_IMAGE_PROVIDER"),
     boobsImagineModel: optionalImagineModel("BOOBS_IMAGINE_MODEL"),
     boobsImagineAspectRatio: optionalImagineAspectRatio("BOOBS_IMAGINE_ASPECT_RATIO"),

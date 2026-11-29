@@ -108,6 +108,7 @@ import {
   type MiladyImage,
   type MiladyLookup,
 } from "./milady.js";
+import { decideMiladyAuto, DEFAULT_MILADY_AUTO_COOLDOWN_SEC } from "./milady-auto.js";
 import {
   createMeowLookup,
   isSafeMeowImageUrl,
@@ -363,6 +364,16 @@ export interface EngineDeps {
    */
   miladyUrls?: readonly string[];
   /**
+   * Automatic post when a group message contains "milady".
+   * Same handler as bare `!milady`. The match is a substring check, not a model call.
+   * `enabled` defaults to on. `cooldownSec` defaults to 60. `0` disables the wait.
+   * An explicit `!milady` does not use this and is not limited by the wait.
+   */
+  miladyAuto?: {
+    enabled?: boolean;
+    cooldownSec?: number;
+  };
+  /**
    * Cataas kitten lookup for `!meow` and `!meow N`, with the Wikimedia bank as fallback.
    * Absent means the engine builds the default client on first use from
    * `meowUrls`, or from `config/kitten-bank.txt` when that list was not passed.
@@ -575,6 +586,11 @@ export class ModerationEngine {
   private ownedCheeseSearch?: CheeseImageSearch;
   /** Built on the first `!milady` when `deps.milady` was not injected. */
   private ownedMilady?: MiladyLookup;
+  /**
+   * Last automatic Milady post per conversation, epoch ms.
+   * Memory only: a restart clears the wait. Explicit `!milady` does not write here.
+   */
+  private readonly miladyAutoAt = new Map<string, number>();
   /** Built on the first `!meow` when `deps.meow` was not injected. */
   private ownedMeow?: MeowLookup;
   /** Built on the first `!fathom` when `deps.fathom` was not injected. */
@@ -788,6 +804,9 @@ export class ModerationEngine {
     if (!options?.queueRun) {
       this.rememberInboundAliases(event);
       this.rememberEventMembers(event);
+      // A queue file is a command, not a chat mention. `!milady` there stays
+      // on the command path and must not also take the automatic post.
+      await this.maybeAutoMilady(event, senderIsAdmin, actions, nowMs);
     }
 
     const vote = parseLevelVote(event.text);
@@ -3942,12 +3961,60 @@ export class ModerationEngine {
   }
 
   /**
+   * One still, same as bare `!milady`, when the message contains "milady"
+   * and is not itself that command. Soft-muted members are skipped here so
+   * the mute path can delete the message without also posting a meme.
+   * The match does not call a model.
+   */
+  private async maybeAutoMilady(
+    event: DmEvent,
+    senderIsAdmin: boolean,
+    actions: EngineActions,
+    nowMs: number,
+  ): Promise<void> {
+    const senderId = event.senderId;
+    if (
+      senderId &&
+      !senderIsAdmin &&
+      this.store.isMuted(event.conversationId, senderId, nowMs)
+    ) {
+      return;
+    }
+    const decision = decideMiladyAuto({
+      text: event.text,
+      senderId,
+      botUserId: this.config.botUserId,
+      enabled: this.miladyAutoEnabled(),
+      cooldownSec: this.miladyAutoCooldownSec(),
+      lastTriggerMs: this.miladyAutoAt.get(event.conversationId),
+      nowMs,
+    });
+    if (!decision.trigger) return;
+    this.miladyAutoAt.set(event.conversationId, nowMs);
+    await this.handleMilady(event, { name: "milady" }, actions);
+  }
+
+  private miladyAutoEnabled(): boolean {
+    return this.deps.miladyAuto?.enabled !== false;
+  }
+
+  private miladyAutoCooldownSec(): number {
+    const configured = this.deps.miladyAuto?.cooldownSec;
+    if (configured === undefined || !Number.isFinite(configured) || configured < 0) {
+      return DEFAULT_MILADY_AUTO_COOLDOWN_SEC;
+    }
+    return configured;
+  }
+
+  /**
    * `!milady` posts one still from the memedepot meme bank. `!milady N` gathers
    * that many and posts them on one message when the conversation allows it.
    * N above 100 is clamped and the chat gets a one-line note.
    * A non-integer, zero, or negative count gets a usage hint. A banned age
    * term is refused. This does not call OpenSea, Imagine, or api.x.ai, and a
    * failure does not post a link.
+   * A chat mention of milady calls this with `{ name: "milady" }` so the post
+   * stays this function. Do not copy the body for that path.
    */
   private async handleMilady(
     event: DmEvent,

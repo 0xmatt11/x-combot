@@ -161,7 +161,18 @@ describe("active game answers", () => {
       defaults,
     };
     const model = llm ?? new MockLlmClient("isn't on my roster — maybe it's trivia");
-    const engine = new ModerationEngine(store, client, config, model);
+    const engine = new ModerationEngine(store, client, config, model, {
+      // A handle or name that contains "milady" also posts one still. Keep that
+      // on the image path so these tests still read the game reply as text.
+      milady: {
+        async randomImage() {
+          return {
+            url: "https://memedepot.com/cdn-cgi/imagedelivery/naCPMwxXX46-hrE49eZovw/57b85cf0-f015-4285-ad1c-8a3ea4eda400/public",
+          };
+        },
+      },
+      fetchImage: async () => ({ bytes: Uint8Array.from([1, 2, 3]), mimeType: "image/png" }),
+    });
     return { engine, client, llm: model };
   }
 

@@ -246,6 +246,13 @@ async function main(): Promise<void> {
     extraUrls: env.miladyExtraUrls,
   });
   log.info(`!milady meme bank loaded (${miladyUrls.length} stills from memedepot).`);
+  const miladyAutoOn = env.miladyAutoEnabled !== false;
+  const miladyAutoCooldown = env.miladyAutoCooldownSec ?? 60;
+  log.info(
+    miladyAutoOn
+      ? `Auto-milady is on (per-chat cooldown ${miladyAutoCooldown}s). A message containing milady posts the same still as bare !milady. No model call.`
+      : "Auto-milady is off (MILADY_AUTO_ENABLED=false). !milady still works.",
+  );
   const meowUrls = loadMeowBank({ bankPath: defaultMeowBankPath() });
   log.info(`!meow kitten bank loaded (${meowUrls.length} stills). Cataas is tried first.`);
 
@@ -281,6 +288,10 @@ async function main(): Promise<void> {
       }),
       openseaApiKey: env.openseaApiKey,
       miladyUrls,
+      miladyAuto: {
+        ...(env.miladyAutoEnabled !== undefined ? { enabled: env.miladyAutoEnabled } : {}),
+        ...(env.miladyAutoCooldownSec !== undefined ? { cooldownSec: env.miladyAutoCooldownSec } : {}),
+      },
       meowUrls,
       fetchImage: fetchAdultImage,
       imagine,

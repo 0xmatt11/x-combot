@@ -258,7 +258,19 @@ describe("link roast mode", () => {
     client.addUser(alice);
     client.addUser(bob);
     client.addUser(owner);
-    const engine = new ModerationEngine(store, client, runtime(), llm, { random: () => 0 });
+    const engine = new ModerationEngine(store, client, runtime(), llm, {
+      random: () => 0,
+      // A link whose path contains "milady" also posts one still. Keep that on
+      // the image path so the roast text stays the only chat line.
+      milady: {
+        async randomImage() {
+          return {
+            url: "https://memedepot.com/cdn-cgi/imagedelivery/naCPMwxXX46-hrE49eZovw/57b85cf0-f015-4285-ad1c-8a3ea4eda400/public",
+          };
+        },
+      },
+      fetchImage: async () => ({ bytes: Uint8Array.from([1, 2, 3]), mimeType: "image/png" }),
+    });
     return { engine, client, store, llm };
   }
 
