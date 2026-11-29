@@ -45,6 +45,11 @@ export interface PurgeMemory {
   attachSequence(note: PurgeSequenceNote): void;
   /** Newest first. Empty when this conversation has not been seen. */
   list(conversationId: string): readonly DmEvent[];
+  /**
+   * Drop rows X has already deleted. Matches event id, sequence id, and aliases.
+   * A later `!purge` must not resubmit those ids.
+   */
+  forget(conversationId: string, keys: readonly string[]): void;
   /** Write the window now. No-op when there is no file. */
   flush(): void;
 }
@@ -159,6 +164,17 @@ export function createPurgeMemory(limitOrOptions: number | PurgeMemoryOptions = 
     list(conversationId) {
       return byConversation.get(conversationId) ?? [];
     },
+    forget(conversationId, keys) {
+      const existing = byConversation.get(conversationId);
+      if (!existing || existing.length === 0) return;
+      const drop = new Set(keys.map((key) => key.trim()).filter((key) => key.length > 0));
+      if (drop.size === 0) return;
+      const kept = existing.filter((row) => !purgeRowMatches(row, drop));
+      if (kept.length === existing.length) return;
+      if (kept.length === 0) byConversation.delete(conversationId);
+      else byConversation.set(conversationId, kept);
+      scheduleWrite();
+    },
     flush() {
       if (timer) {
         clearTimeout(timer);
@@ -219,6 +235,15 @@ function uniqueIds(values: readonly (string | undefined)[]): string[] {
     unique.push(id);
   }
   return unique;
+}
+
+function purgeRowMatches(row: DmEvent, keys: ReadonlySet<string>): boolean {
+  if (row.id && keys.has(row.id)) return true;
+  if (row.sequenceId && keys.has(row.sequenceId)) return true;
+  for (const alias of row.aliasIds ?? []) {
+    if (alias && keys.has(alias)) return true;
+  }
+  return false;
 }
 
 /** Activity and the poller decrypt one message under different raw ids. */

@@ -385,6 +385,8 @@ export interface DeleteBatchResult {
   rejections: DeleteRejection[];
   /** At least one rejection was HTTP 403 or a permission error. */
   permissionDenied: boolean;
+  /** HTTP 400 said this account is not a member. Stop deleting in this group. */
+  notAMember?: boolean;
   rateLimited?: { retryAfterMs: number; skippedIds: string[] };
   blocked?: { retryAfterMs: number };
 }

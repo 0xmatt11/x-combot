@@ -1575,6 +1575,37 @@ describe("public_keys fetch summary", () => {
     }
   });
 
+  it("returns a muted placeholder on the first decrypt failure even when key refresh throws", async () => {
+    const file = cachePath();
+    seedGrokKey(file, "1");
+    const http = new FakeHttp();
+    http.memberIds = [GROK];
+    let gets = 0;
+    http.getUserPublicKeys = async () => {
+      gets += 1;
+      if (gets > 1) {
+        throw Object.assign(new Error("rate limited"), { status: 429, retryAfterMs: 1000 });
+      }
+      return [aliceKey({ userId: GROK, publicKeyVersion: "still-old" })];
+    };
+    http.pages.push(grokPage());
+    const cipher = new EcdsaCipher();
+    cipher.acceptFreshKey = false;
+    const store = new Store(":memory:");
+    store.authorizeChat(GROUP);
+    store.mute(GROUP, GROK, Date.now() + 60_000, "manual");
+    const pulled = await service(http, cipher, file, undefined, store).pullNew(GROUP, "evt-old", 10);
+    expect(pulled.events).toHaveLength(1);
+    expect(pulled.events[0]).toMatchObject({
+      id: "evt-grok",
+      senderId: GROK,
+      text: "",
+      sequenceId: "seq-99",
+    });
+    expect(pulled.watermarkId).toBe("evt-grok");
+    expect(store.lookupChatMessage("evt-grok")?.sequenceId).toBe("seq-99");
+  });
+
   it("does not delete a non-muted sender or a muted admin when decrypt fails", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
