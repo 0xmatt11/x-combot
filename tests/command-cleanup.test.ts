@@ -100,14 +100,6 @@ describe("command cleanup", () => {
           };
         },
       },
-      undertow: {
-        async randomImage() {
-          return {
-            slug: "ndrtw",
-            url: "https://i2c.seadn.io/ethereum/dc888e7cb1c247dfac930b0718e5854b/ndrtw.gif",
-          };
-        },
-      },
       fathom: {
         async randomImage() {
           return {
@@ -278,7 +270,6 @@ describe("command cleanup", () => {
       "!cheese",
       "!meow",
       "!milady",
-      "!undertow",
       "!fathom",
       "!imagine a red boat",
     ];

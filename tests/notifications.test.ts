@@ -78,8 +78,8 @@ function example(overrides: Partial<ReadyNotification> = {}): ReadyNotification 
   return {
     conversationId: GROUP,
     userId: USER_ID,
-    command: "!undertow",
-    text: "your !undertow is live — try !undertow",
+    command: "!milady",
+    text: "your !milady is live — try !milady",
     ...overrides,
   };
 }
@@ -98,54 +98,54 @@ describe("ready notification JSON", () => {
     const parsed = parseReadyNotification({
       conversationId: GROUP,
       userId: USER_ID,
-      text: "your !undertow is live — try !undertow",
-      command: "!undertow",
+      text: "your !milady is live — try !milady",
+      command: "!milady",
     });
     expect(parsed).toEqual({
       ok: true,
       value: {
         conversationId: GROUP,
         userId: USER_ID,
-        command: "!undertow",
-        text: "your !undertow is live — try !undertow",
+        command: "!milady",
+        text: "your !milady is live — try !milady",
       },
     });
   });
 
   it("accepts command alone or text alone and ignores extra fields", () => {
-    expect(parseReadyNotification({ conversationId: GROUP, userId: USER_ID, command: "undertow" })).toEqual({
+    expect(parseReadyNotification({ conversationId: GROUP, userId: USER_ID, command: "milady" })).toEqual({
       ok: true,
-      value: { conversationId: GROUP, userId: USER_ID, command: "undertow" },
+      value: { conversationId: GROUP, userId: USER_ID, command: "milady" },
     });
     expect(
       parseReadyNotification({
         conversationId: `  ${GROUP}  `,
         userId: USER_ID,
-        text: "  your !undertow is live  ",
+        text: "  your !milady is live  ",
         note: "ignored",
       }),
     ).toEqual({
       ok: true,
-      value: { conversationId: GROUP, userId: USER_ID, text: "your !undertow is live" },
+      value: { conversationId: GROUP, userId: USER_ID, text: "your !milady is live" },
     });
   });
 
   it("rejects a body that cannot be posted", () => {
     expect(parseReadyNotification(null).ok).toBe(false);
     expect(parseReadyNotification(["nope"]).ok).toBe(false);
-    expect(parseReadyNotification({ userId: USER_ID, command: "!undertow" })).toMatchObject({
+    expect(parseReadyNotification({ userId: USER_ID, command: "!milady" })).toMatchObject({
       ok: false,
       reason: "conversationId is required.",
     });
-    expect(parseReadyNotification({ conversationId: "1578398451921985538", userId: USER_ID, command: "!undertow" })).toMatchObject({
+    expect(parseReadyNotification({ conversationId: "1578398451921985538", userId: USER_ID, command: "!milady" })).toMatchObject({
       ok: false,
       reason: "conversationId must be an encrypted Chat group id.",
     });
-    expect(parseReadyNotification({ conversationId: GROUP, command: "!undertow" })).toMatchObject({
+    expect(parseReadyNotification({ conversationId: GROUP, command: "!milady" })).toMatchObject({
       ok: false,
       reason: "userId is required.",
     });
-    expect(parseReadyNotification({ conversationId: GROUP, userId: "alice", command: "!undertow" })).toMatchObject({
+    expect(parseReadyNotification({ conversationId: GROUP, userId: "alice", command: "!milady" })).toMatchObject({
       ok: false,
       reason: "userId must be a numeric X user id.",
     });
@@ -155,7 +155,7 @@ describe("ready notification JSON", () => {
     });
     expect(parseReadyNotification({ conversationId: GROUP, userId: USER_ID, command: "!" })).toMatchObject({
       ok: false,
-      reason: "command must be a bang name such as !undertow.",
+      reason: "command must be a bang name such as !milady.",
     });
     expect(parseReadyNotification({ conversationId: GROUP, userId: USER_ID, command: 1 })).toMatchObject({
       ok: false,
@@ -166,7 +166,7 @@ describe("ready notification JSON", () => {
     ).toMatchObject({ ok: false, reason: "text is too long." });
     expect(
       parseReadyNotification({ conversationId: GROUP, userId: USER_ID, command: "!milady 3" }),
-    ).toMatchObject({ ok: false, reason: "command must be a bang name such as !undertow." });
+    ).toMatchObject({ ok: false, reason: "command must be a bang name such as !milady." });
     expect(
       parseReadyNotification({ conversationId: GROUP, userId: USER_ID, run: true, text: "hi" }),
     ).toMatchObject({ ok: false, reason: "A queue run needs command." });
@@ -186,7 +186,7 @@ describe("ready notification JSON", () => {
       }),
     ).toMatchObject({ ok: false, reason: 'Use conversationId "all" or conversationIds, not both.' });
     expect(
-      parseReadyNotification({ conversationId: GROUP, userId: USER_ID, command: "!undertow", handle: "not a handle" }),
+      parseReadyNotification({ conversationId: GROUP, userId: USER_ID, command: "!milady", handle: "not a handle" }),
     ).toMatchObject({ ok: false, reason: "handle must be an @handle." });
   });
 
@@ -253,8 +253,8 @@ describe("ready notification JSON", () => {
 
 describe("ready notification mentions", () => {
   it("tags the handle and covers only those bytes", () => {
-    const message = formatReadyNotification("alice", { command: "!undertow" });
-    expect(message.text).toBe("@alice your !undertow is live");
+    const message = formatReadyNotification("alice", { command: "!milady" });
+    expect(message.text).toBe("@alice your !milady is live");
     expect(message.text.toLowerCase()).not.toContain("telegram");
     expect(message.caption.text).toBe("@alice");
     expect(message.caption.mention).toEqual({ username: "alice", start: 0, end: 6 });
@@ -264,28 +264,28 @@ describe("ready notification mentions", () => {
 
   it("uses text when Chief of Staff provided it", () => {
     const message = formatReadyNotification("@alice", example());
-    expect(message.text).toBe("@alice your !undertow is live — try !undertow");
+    expect(message.text).toBe("@alice your !milady is live — try !milady");
     expect(message.caption.mention).toEqual({ username: "alice", start: 0, end: 6 });
     expect(mentioned(message.text, message.caption.mention!)).toBe("@alice");
   });
 
   it("does not prefix a body that already starts with that handle", () => {
-    const message = formatReadyNotification("alice", { text: "@alice, your !undertow is live" });
-    expect(message.text).toBe("@alice, your !undertow is live");
+    const message = formatReadyNotification("alice", { text: "@alice, your !milady is live" });
+    expect(message.text).toBe("@alice, your !milady is live");
     expect(mentioned(message.text, message.caption.mention!)).toBe("@alice");
-    expect(message.text.slice(message.caption.mention!.end)).toBe(", your !undertow is live");
+    expect(message.text.slice(message.caption.mention!.end)).toBe(", your !milady is live");
   });
 
   it("adds a bang when command omitted it", () => {
-    expect(formatReadyNotification("alice", { command: "undertow" }).text).toBe(
-      "@alice your !undertow is live",
+    expect(formatReadyNotification("alice", { command: "milady" }).text).toBe(
+      "@alice your !milady is live",
     );
   });
 
   it("does not treat a display name or a numeric id as a mention", () => {
     expect(handleMention("Alice")).toBeUndefined();
     expect(handleMention("@1577700998226890753")).toBeUndefined();
-    expect(handleMention("@alice your !undertow is live")).toBeUndefined();
+    expect(handleMention("@alice your !milady is live")).toBeUndefined();
     const long = "abcdefghijklmno";
     expect(handleMention(`@${long}`)).toEqual({
       username: long,
@@ -299,8 +299,8 @@ describe("ready notification queue", () => {
   it("sends and moves the file to done", async () => {
     const dirs = tempDirs();
     const client = transport();
-    await writeReadyNotificationFile({ pendingDir: dirs.pending, id: "undertow", payload: example() });
-    expect(fs.existsSync(path.join(dirs.pending, ".undertow.json.tmp"))).toBe(false);
+    await writeReadyNotificationFile({ pendingDir: dirs.pending, id: "milady", payload: example() });
+    expect(fs.existsSync(path.join(dirs.pending, ".milady.json.tmp"))).toBe(false);
 
     const result = await pollReadyNotifications(dirs, client);
     expect(result).toEqual({ skipped: false, sent: 1, failed: 0 });
@@ -308,7 +308,7 @@ describe("ready notification queue", () => {
     expect(client.sent).toEqual([
       {
         conversationId: GROUP,
-        text: "@alice your !undertow is live — try !undertow",
+        text: "@alice your !milady is live — try !milady",
         caption: {
           text: "@alice",
           mention: { username: "alice", start: 0, end: 6 },
@@ -317,7 +317,7 @@ describe("ready notification queue", () => {
     ]);
     expect(fs.readdirSync(dirs.pending)).toEqual([]);
     expect(fs.readdirSync(dirs.processing)).toEqual([]);
-    const done = await readJson(path.join(dirs.done, "undertow.json"));
+    const done = await readJson(path.join(dirs.done, "milady.json"));
     expect(done).toEqual(example());
     expect(done.reason).toBeUndefined();
   });
@@ -328,7 +328,7 @@ describe("ready notification queue", () => {
     await writeReadyNotificationFile({
       pendingDir: dirs.pending,
       id: "quiet",
-      payload: { conversationId: GROUP, userId: USER_ID, command: "!undertow" },
+      payload: { conversationId: GROUP, userId: USER_ID, command: "!milady" },
     });
 
     const result = await pollReadyNotifications(dirs, client);
@@ -341,7 +341,7 @@ describe("ready notification queue", () => {
     expect(failed.reason).toBe("Chat is unavailable.");
     expect(failed.conversationId).toBe(GROUP);
     expect(failed.userId).toBe(USER_ID);
-    expect(failed.command).toBe("!undertow");
+    expect(failed.command).toBe("!milady");
     expect(failed.failedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   });
 
@@ -356,12 +356,12 @@ describe("ready notification queue", () => {
     await writeReadyNotificationFile({
       pendingDir: dirs.pending,
       id: "send",
-      payload: { conversationId: GROUP, userId: USER_ID, command: "!undertow" },
+      payload: { conversationId: GROUP, userId: USER_ID, command: "!milady" },
     });
     await writeReadyNotificationFile({
       pendingDir: dirs.pending,
       id: "who",
-      payload: { conversationId: GROUP, userId: "42", command: "!undertow" },
+      payload: { conversationId: GROUP, userId: "42", command: "!milady" },
     });
     await fs.promises.writeFile(path.join(dirs.pending, "bad.json"), "{", "utf8");
     await fs.promises.writeFile(path.join(dirs.pending, ".half.json.tmp"), '{"command":"!nope"}', "utf8");
@@ -392,7 +392,7 @@ describe("ready notification queue", () => {
     await writeReadyNotificationFile({
       pendingDir: dirs.pending,
       id: "down",
-      payload: { conversationId: GROUP, userId: USER_ID, command: "!undertow" },
+      payload: { conversationId: GROUP, userId: USER_ID, command: "!milady" },
     });
     const down = transport({ lookupError: new Error("HTTP 429") });
     expect(await pollReadyNotifications(dirs, down)).toMatchObject({ sent: 0, failed: 1, skipped: false });
@@ -403,7 +403,7 @@ describe("ready notification queue", () => {
     await writeReadyNotificationFile({
       pendingDir: dirs.pending,
       id: "noname",
-      payload: { conversationId: GROUP, userId: USER_ID, text: "your !undertow is live" },
+      payload: { conversationId: GROUP, userId: USER_ID, text: "your !milady is live" },
     });
     const noname = transport({ user: { id: USER_ID, username: "1577700998226890753", name: "Alice" } });
     await pollReadyNotifications(dirs, noname);
@@ -419,7 +419,7 @@ describe("ready notification queue", () => {
     await writeReadyNotificationFile({
       pendingDir: dirs.pending,
       id: "retry",
-      payload: { conversationId: GROUP, userId: USER_ID, command: "!undertow" },
+      payload: { conversationId: GROUP, userId: USER_ID, command: "!milady" },
     });
     await pollReadyNotifications(dirs, blocked);
     await fs.promises.rename(path.join(dirs.failed, "retry.json"), path.join(dirs.pending, "retry.json"));
@@ -427,7 +427,7 @@ describe("ready notification queue", () => {
     const client = transport();
     const result = await pollReadyNotifications(dirs, client);
     expect(result).toEqual({ skipped: false, sent: 1, failed: 0 });
-    expect(client.sent[0]?.text).toBe("@alice your !undertow is live");
+    expect(client.sent[0]?.text).toBe("@alice your !milady is live");
     expect(client.sent[0]?.caption?.mention).toEqual({ username: "alice", start: 0, end: 6 });
   });
 
@@ -437,7 +437,7 @@ describe("ready notification queue", () => {
     await writeReadyNotificationFile({
       pendingDir: dirs.pending,
       id: "tick",
-      payload: { conversationId: GROUP, userId: USER_ID, command: "!undertow" },
+      payload: { conversationId: GROUP, userId: USER_ID, command: "!milady" },
     });
     const poller = new NotificationPoller(dirs, client, 5_000);
     try {
@@ -459,7 +459,7 @@ describe("ready notification docs", () => {
     expect(readme).toMatch(/data\/notifications\/failed/);
     expect(readme).toMatch(/conversationId/);
     expect(readme).toMatch(/1577700998226890753/);
-    expect(readme).toMatch(/!undertow/);
+    expect(readme).toMatch(/!milady/);
     expect(readme).toMatch(/Chat is unavailable/);
     expect(readme).toMatch(/@handle your !command is live/);
     expect(readme).toMatch(/"run": true/);
@@ -717,20 +717,20 @@ describe("notification queue runs", () => {
     await writeReadyNotificationFile({
       pendingDir: dirs.pending,
       id: "history",
-      payload: { conversationId: GROUP, userId: USER_ID, command: "!undertow" },
+      payload: { conversationId: GROUP, userId: USER_ID, command: "!milady" },
     });
     await pollReadyNotifications(dirs, missing);
-    expect(parts.client.sent.map((row) => row.text)).toEqual(["@alice your !undertow is live"]);
+    expect(parts.client.sent.map((row) => row.text)).toEqual(["@alice your !milady is live"]);
 
     await writeReadyNotificationFile({
       pendingDir: dirs.pending,
       id: "named",
-      payload: { conversationId: GROUP, userId: USER_ID, handle: "bob", text: "your !undertow is live" },
+      payload: { conversationId: GROUP, userId: USER_ID, handle: "bob", text: "your !milady is live" },
     });
     await pollReadyNotifications(dirs, missing);
     expect(parts.client.sent.map((row) => row.text)).toEqual([
-      "@alice your !undertow is live",
-      "@bob your !undertow is live",
+      "@alice your !milady is live",
+      "@bob your !milady is live",
     ]);
 
     const live = wired(parts, async (userId) => ({ id: userId, username: "alice" }));
@@ -741,11 +741,11 @@ describe("notification queue runs", () => {
         conversationId: GROUP,
         userId: USER_ID,
         handle: "bob",
-        text: "your !undertow is live",
+        text: "your !milady is live",
       },
     });
     await pollReadyNotifications(dirs, live);
-    expect(parts.client.sent.at(-1)?.text).toBe("@alice your !undertow is live");
+    expect(parts.client.sent.at(-1)?.text).toBe("@alice your !milady is live");
   });
 
   it("fans a run out to every authorized group and skips a 404", async () => {

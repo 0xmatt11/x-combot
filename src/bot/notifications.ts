@@ -222,7 +222,7 @@ export function parseReadyNotification(value: unknown): ParsedReadyNotification 
       return { ok: false, reason: "command must be a bang such as !milady." };
     }
   } else if (command.value !== undefined && !COMMAND_NAME.test(command.value)) {
-    return { ok: false, reason: "command must be a bang name such as !undertow." };
+    return { ok: false, reason: "command must be a bang name such as !milady." };
   } else if (!command.value && !text.value) {
     return { ok: false, reason: "Notification needs text or command." };
   }

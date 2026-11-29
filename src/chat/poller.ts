@@ -9,6 +9,10 @@ import type { DmEvent } from "../types.js";
 import { watermarkKey } from "./ids.js";
 import { acceptsChatGroup, initialPollIds, type ChatListenPolicy, chatListenPolicy } from "./listen.js";
 import type { ChatService } from "./service.js";
+import {
+  ChatConversationInaccessibleError,
+  isConversationInaccessibleError,
+} from "./inaccessible.js";
 
 /** Backup inbox refresh while Activity is delivering new groups in realtime. */
 export const CHAT_DISCOVERY_INTERVAL_MS = 10 * 60 * 1000;
@@ -321,6 +325,12 @@ export class ChatPoller {
             if (wake) this.deferUntried(ids.slice(counts.groupsChecked), counts);
             throw error;
           }
+          if (
+            error instanceof ChatConversationInaccessibleError ||
+            isConversationInaccessibleError(error)
+          ) {
+            continue;
+          }
           log.error(`Chat poll failed for ${conversationId}`, error);
         }
       }
@@ -332,6 +342,7 @@ export class ChatPoller {
 
   private noteConversation(conversationId: string): boolean {
     if (!acceptsChatGroup(this.policy, conversationId)) return false;
+    this.chat.clearConversationInaccessible?.(conversationId);
     if (this.ids.has(conversationId)) return false;
     this.ids.add(conversationId);
     this.pending.add(conversationId);
@@ -350,8 +361,12 @@ export class ChatPoller {
   }
 
   /** Most recently active first. Ties keep conversation-id order. No id is special-cased. */
+  private pollableIds(): string[] {
+    return [...this.ids].filter((id) => !this.chat.isConversationInaccessible?.(id));
+  }
+
   private idsForWake(counts: WakeCatchupCounts): string[] {
-    const ranked = orderGroupsByRecency([...this.ids], this.lastActiveAt);
+    const ranked = orderGroupsByRecency(this.pollableIds(), this.lastActiveAt);
     const selected = ranked.slice(0, Math.min(this.wakeMaxGroups, ranked.length));
     for (const id of ranked.slice(selected.length)) this.pending.add(id);
     counts.groupsDeferred = ranked.length - selected.length;
@@ -372,15 +387,16 @@ export class ChatPoller {
   }
 
   private idsForThisTick(): string[] {
-    if (this.policy.mode === "allowlist" || this.ids.size <= this.maxPollsPerTick) {
+    const pollable = this.pollableIds();
+    if (this.policy.mode === "allowlist" || pollable.length <= this.maxPollsPerTick) {
       this.pending.clear();
-      return [...this.ids];
+      return pollable;
     }
-    const pending = [...this.pending];
+    const pending = [...this.pending].filter((id) => pollable.includes(id));
     this.pending.clear();
     const fresh = pending.slice(0, this.maxPollsPerTick);
     for (const id of pending.slice(this.maxPollsPerTick)) this.pending.add(id);
-    const rest = [...this.ids].filter((id) => !fresh.includes(id) && !this.pending.has(id));
+    const rest = pollable.filter((id) => !fresh.includes(id) && !this.pending.has(id));
     const room = this.maxPollsPerTick - fresh.length;
     if (room <= 0 || rest.length === 0) return fresh;
     const batch = [...fresh];

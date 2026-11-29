@@ -564,7 +564,7 @@ describe("!milady engine", () => {
     const media = help.split("Games:")[0] ?? "";
     expect(media).toMatch(/!milady/);
     const readme = fs.readFileSync("README.md", "utf8");
-    const section = readme.split("## Milady memes")[1]?.split("## Undertow")[0] ?? "";
+    const section = readme.split("## Milady memes")[1]?.split("## Fathom Lines")[0] ?? "";
     expect(section).toMatch(/`!milady`/);
     expect(section).toMatch(/`!milady 5`/);
     expect(section).toMatch(/Capped at 100/);
