@@ -33,6 +33,7 @@ import {
   USER_FIELDS,
   type XClient,
 } from "./client.js";
+import { openDedicatedActivityStream } from "../chat/activity-connection.js";
 import {
   accessTokenNeedsRefresh,
   clearReauthMarker,
@@ -446,13 +447,16 @@ export class LiveXClient implements XClient {
   }
 
   /**
-   * Long-lived Activity stream. Does not parse the body; the caller reads NDJSON.
+   * Long-lived Activity stream on its own HTTP/2 session. Does not parse the
+   * body; the caller reads NDJSON. The session is not the shared fetch client,
+   * so a wedged flow-control window cannot pin polls and the stream together.
    * 429/402 throw with `retryAfterMs`, matching the pollers.
    */
   async openActivityStream(token: string, signal: AbortSignal): Promise<Response> {
-    const response = await fetch(new URL("/2/activity/stream", API_BASE), {
-      headers: { Authorization: `Bearer ${token}` },
+    const response = await openDedicatedActivityStream({
+      token,
       signal,
+      origin: API_BASE,
     });
     if (!response.ok) {
       const text = await response.text();

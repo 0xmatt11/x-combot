@@ -129,7 +129,8 @@ poll:
 
 # X Activity API push for encrypted Chat (chat.received). Off until you opt in.
 # transport: stream (this process opens GET /2/activity/stream), webhook, or both.
-# When enabled, the Chat poller uses poll_interval_ms as a slow catch-up.
+# When enabled, the Chat poller uses poll_interval_ms as a slow catch-up
+# (start-to-start; the next tick does not wait out the interval on top of the pass).
 activity:
   enabled: false
   transport: stream

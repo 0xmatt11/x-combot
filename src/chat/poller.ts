@@ -26,6 +26,34 @@ export const CHAT_DISCOVERY_PAGE_SIZE = 50;
  * A small allowlist is still polled in full every tick.
  */
 export const CHAT_POLLS_PER_TICK = 8;
+/** Parallel history reads inside one tick. The tick itself never overlaps the next one. */
+export const DEFAULT_CHAT_POLL_CONCURRENCY = 4;
+export const MAX_CHAT_POLL_CONCURRENCY = 8;
+
+/**
+ * How many groups one tick reads at once. Unset is {@link DEFAULT_CHAT_POLL_CONCURRENCY}.
+ * The cap keeps a catch-up pass from opening dozens of history calls together.
+ */
+export function loadChatPollConcurrency(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.CHAT_POLL_CONCURRENCY?.trim();
+  if (!raw) return DEFAULT_CHAT_POLL_CONCURRENCY;
+  const message = `CHAT_POLL_CONCURRENCY must be a whole number from 1 to ${MAX_CHAT_POLL_CONCURRENCY}`;
+  if (!/^[1-9]\d*$/.test(raw)) throw new Error(message);
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed > MAX_CHAT_POLL_CONCURRENCY) throw new Error(message);
+  return parsed;
+}
+
+/**
+ * Delay until the next tick so it starts `targetMs` after this tick started.
+ * Work that already took longer than the target starts the next tick immediately.
+ * A rate-limit backoff is not passed through here; that wait is added after the failure.
+ */
+export function nextChatPollWaitMs(elapsedMs: number, targetMs: number): number {
+  const elapsed = Number.isFinite(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0;
+  const target = Number.isFinite(targetMs) && targetMs > 0 ? targetMs : 0;
+  return Math.max(0, target - elapsed);
+}
 /** Wake catch-up answers commands newer than this. Older ones are marked handled. */
 export const DEFAULT_CHAT_WAKE_COMMAND_MAX_AGE_MS = 30 * 60 * 1000;
 /** History reads on a wake, most recently active group first. */
@@ -87,6 +115,32 @@ export interface ChatPollerOptions {
    * Off in tests. Production turns it on with CHAT_HISTORY_ENABLED.
    */
   historyBackfill?: boolean;
+  /**
+   * History reads in flight during one normal tick. Wake catch-up stays serial
+   * (it is one group by default). Unset is {@link DEFAULT_CHAT_POLL_CONCURRENCY}.
+   */
+  pollConcurrency?: number;
+  /** Fires when a tick actually starts, including the gap since the previous start. */
+  onPollTiming?: (timing: {
+    startedAt: number;
+    configuredMs: number;
+    sincePreviousMs?: number;
+  }) => void;
+  /** Newest activity time for one tracked group, after it moves forward. */
+  onChatActivity?: (atMs: number) => void;
+  /**
+   * Set when Activity push is on. A polled message this socket should already
+   * have delivered calls `onMiss` once per tick.
+   */
+  streamDelivery?: ChatStreamDelivery;
+}
+
+export interface ChatStreamDelivery {
+  /** Epoch ms when the current Activity socket connected. Unset while it is down. */
+  connectedAt: () => number | undefined;
+  /** Messages younger than this may still be in flight on a healthy stream. */
+  missGraceMs: number;
+  onMiss: () => void;
 }
 
 export class ChatPoller {
@@ -126,6 +180,14 @@ export class ChatPoller {
   /** Latest Activity arrival or pulled event time, in epoch ms. Not persisted. */
   private readonly lastActiveAt = new Map<string, number>();
   private readonly historyBackfill: boolean;
+  private readonly pollConcurrency: number;
+  private readonly onPollTiming?: ChatPollerOptions["onPollTiming"];
+  private readonly onChatActivity?: (atMs: number) => void;
+  private readonly streamDelivery?: ChatStreamDelivery;
+  /** One stream-miss reconnect per tick, even when several messages were missed. */
+  private streamMissLatched = false;
+  /** `clock()` when the current tick started. */
+  private lastPollStartedAt: number | undefined;
 
   constructor(
     private readonly chat: ChatService,
@@ -151,6 +213,14 @@ export class ChatPoller {
     this.wakeMaxGroups = options.wakeMaxGroups ?? DEFAULT_CHAT_WAKE_MAX_GROUPS;
     this.clock = options.now ?? (() => Date.now());
     this.historyBackfill = options.historyBackfill === true;
+    const concurrency = options.pollConcurrency ?? DEFAULT_CHAT_POLL_CONCURRENCY;
+    this.pollConcurrency = Math.min(
+      MAX_CHAT_POLL_CONCURRENCY,
+      Math.max(1, Math.floor(concurrency)),
+    );
+    this.onPollTiming = options.onPollTiming;
+    this.onChatActivity = options.onChatActivity;
+    this.streamDelivery = options.streamDelivery;
     if (this.historyBackfill) {
       for (const id of this.ids) this.engine.noteChatForHistory(id);
     }
@@ -169,6 +239,7 @@ export class ChatPoller {
         : [...this.ids].join(", ") || "(none)";
     log.info(
       `Polling GET /2/chat/conversations/:id/events for ${label} every ${this.intervalMs}ms` +
+        ` (start-to-start, concurrency ${this.pollConcurrency})` +
         (this.idleMaxMs > this.intervalMs ? ` (idle up to ${this.idleMaxMs}ms)` : ""),
     );
     if (this.policy.mode === "all") {
@@ -240,12 +311,28 @@ export class ChatPoller {
     if (this.stopped || this.ticking) return;
     const dueAt = this.armedAt;
     this.armedAt = undefined;
-    const late = dueAt !== undefined && this.clock() - dueAt > HANG_WALL_JUMP_MS;
+    const startedAt = this.clock();
+    const previousStart = this.lastPollStartedAt;
+    this.lastPollStartedAt = startedAt;
+    const sincePrevious = previousStart === undefined ? undefined : startedAt - previousStart;
+    if (sincePrevious !== undefined) {
+      log.info(
+        `Chat poll interval ${Math.max(0, Math.round(sincePrevious))}ms (configured ${this.intervalMs}ms)`,
+      );
+    }
+    this.onPollTiming?.({
+      startedAt,
+      configuredMs: this.intervalMs,
+      ...(sincePrevious === undefined ? {} : { sincePreviousMs: sincePrevious }),
+    });
+    const late = dueAt !== undefined && startedAt - dueAt > HANG_WALL_JUMP_MS;
     const wake = options?.wake === true || late;
     this.ticking = true;
     this.wakeInFlight = wake;
     let delayMs = this.intervalMs;
     let reason: "backoff" | "idle" | undefined;
+    /** A 429/402 wait is measured from the failure, even when the pass already used part of the interval. */
+    let notBeforeMs = 0;
     try {
       const result = await this.pollOnce({ wake });
       await drainEngineLlmRetries(this.engine);
@@ -268,6 +355,7 @@ export class ChatPoller {
       log.error("Chat poll failed", error);
       this.idleMs = this.intervalMs;
       delayMs = nextPollDelayMs(this.intervalMs, error);
+      notBeforeMs = retryAfterMs(error);
       if (delayMs > this.intervalMs) {
         reason = "backoff";
         this.backoffUntil = this.clock() + delayMs;
@@ -287,18 +375,22 @@ export class ChatPoller {
       const queued = this.wakeQueued && reason !== "backoff" && !wake;
       this.wakeQueued = false;
       if (!this.stopped) {
+        const waitMs = queued
+          ? 0
+          : Math.max(nextChatPollWaitMs(this.clock() - startedAt, delayMs), notBeforeMs);
         if (reason === "backoff") {
-          log.warn(`Next Chat poll in ${delayMs}ms (API backoff)`);
+          log.warn(`Next Chat poll in ${waitMs}ms (API backoff)`);
         } else if (reason === "idle") {
-          log.warn(`Next Chat poll in ${delayMs}ms (idle; no new events)`);
+          log.warn(`Next Chat poll in ${waitMs}ms (idle; no new events)`);
         }
-        this.schedule(queued ? 0 : delayMs, queued);
+        this.schedule(waitMs, queued);
       }
     }
   }
 
   async pollOnce(options?: { wake?: boolean }): Promise<{ sawNew: boolean; seeded: boolean }> {
     const wake = options?.wake === true;
+    this.streamMissLatched = false;
     const counts: WakeCatchupCounts = {
       answered: 0,
       stale: 0,
@@ -311,28 +403,32 @@ export class ChatPoller {
       let sawNew = false;
       let seeded = false;
       const ids = wake ? this.idsForWake(counts) : this.idsForThisTick();
-      for (const conversationId of ids) {
-        if (wake) {
+      if (wake) {
+        for (const conversationId of ids) {
           counts.groupsChecked += 1;
           counts.groupsDeferred = this.ids.size - counts.groupsChecked;
-        }
-        try {
-          const outcome = await this.pollConversation(conversationId, wake ? counts : undefined);
-          if (outcome.sawNew) sawNew = true;
-          if (outcome.seeded) seeded = true;
-        } catch (error) {
-          if (isApiBackoff(error)) {
-            if (wake) this.deferUntried(ids.slice(counts.groupsChecked), counts);
-            throw error;
+          try {
+            const outcome = await this.pollConversation(conversationId, counts);
+            if (outcome.sawNew) sawNew = true;
+            if (outcome.seeded) seeded = true;
+          } catch (error) {
+            if (isApiBackoff(error)) {
+              this.deferUntried(ids.slice(counts.groupsChecked), counts);
+              throw error;
+            }
+            if (
+              error instanceof ChatConversationInaccessibleError ||
+              isConversationInaccessibleError(error)
+            ) {
+              continue;
+            }
+            log.error(`Chat poll failed for ${conversationId}`, error);
           }
-          if (
-            error instanceof ChatConversationInaccessibleError ||
-            isConversationInaccessibleError(error)
-          ) {
-            continue;
-          }
-          log.error(`Chat poll failed for ${conversationId}`, error);
         }
+      } else {
+        const outcome = await this.pollConversations(ids);
+        sawNew = outcome.sawNew;
+        seeded = outcome.seeded;
       }
       return { sawNew, seeded };
     } finally {
@@ -357,7 +453,10 @@ export class ChatPoller {
     const stamp = atMs ?? this.clock();
     if (!Number.isFinite(stamp)) return;
     const prev = this.lastActiveAt.get(conversationId);
-    if (prev === undefined || stamp > prev) this.lastActiveAt.set(conversationId, stamp);
+    if (prev === undefined || stamp > prev) {
+      this.lastActiveAt.set(conversationId, stamp);
+      this.onChatActivity?.(stamp);
+    }
   }
 
   /** Most recently active first. Ties keep conversation-id order. No id is special-cased. */
@@ -407,6 +506,51 @@ export class ChatPoller {
     }
     this.cursor = rest.length === 0 ? 0 : (this.cursor + count) % rest.length;
     return batch;
+  }
+
+  /**
+   * Normal ticks read several groups at once. A 429/402 stops new reads; calls
+   * already in flight finish, then the tick applies the usual backoff. The
+   * next tick does not start until this one returns.
+   */
+  private async pollConversations(
+    ids: readonly string[],
+  ): Promise<{ sawNew: boolean; seeded: boolean }> {
+    let sawNew = false;
+    let seeded = false;
+    let backoff: unknown;
+    let cursor = 0;
+    const limit = Math.min(this.pollConcurrency, ids.length);
+    if (limit <= 0) return { sawNew, seeded };
+    const worker = async () => {
+      while (backoff === undefined) {
+        const index = cursor;
+        cursor += 1;
+        if (index >= ids.length) return;
+        const conversationId = ids[index];
+        if (!conversationId) return;
+        try {
+          const outcome = await this.pollConversation(conversationId);
+          if (outcome.sawNew) sawNew = true;
+          if (outcome.seeded) seeded = true;
+        } catch (error) {
+          if (isApiBackoff(error)) {
+            backoff = error;
+            return;
+          }
+          if (
+            error instanceof ChatConversationInaccessibleError ||
+            isConversationInaccessibleError(error)
+          ) {
+            continue;
+          }
+          log.error(`Chat poll failed for ${conversationId}`, error);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: limit }, () => worker()));
+    if (backoff) throw backoff;
+    return { sawNew, seeded };
   }
 
   private async maybeDiscover(): Promise<void> {
@@ -506,6 +650,7 @@ export class ChatPoller {
     }
     try {
       for (const event of pulled.events) {
+        this.recordStreamMiss(event);
         if (!wakeCounts) {
           await this.engine.processEvent(event);
           continue;
@@ -532,6 +677,27 @@ export class ChatPoller {
       // later). A reply throw still advances when decrypt itself succeeded.
       if (pulled.watermarkId) this.store.setWatermark(key, pulled.watermarkId);
     }
+  }
+
+  /**
+   * A message newer than this socket, old enough that a healthy stream would
+   * already have delivered it, and not already handled. One tick calls `onMiss`
+   * once. The engine still dedupes by event id, sequence, and alias.
+   */
+  private recordStreamMiss(event: DmEvent): void {
+    if (this.streamMissLatched) return;
+    if (eventAlreadyHandled(this.store, event)) return;
+    const delivery = this.streamDelivery;
+    if (!delivery) return;
+    const connectedAt = delivery.connectedAt();
+    if (connectedAt === undefined || !Number.isFinite(connectedAt)) return;
+    const created = eventTimeMs(event);
+    if (created === undefined) return;
+    const now = this.clock();
+    if (now - created < delivery.missGraceMs) return;
+    if (created < connectedAt) return;
+    this.streamMissLatched = true;
+    delivery.onMiss();
   }
 }
 
@@ -608,6 +774,13 @@ function wakeCommandDisposition(
   if (eventAlreadyHandled(store, event)) return command ? "handled" : "other";
   if (commandIsStale(event, nowMs, maxAgeMs)) return "stale";
   return command ? "fresh" : "other";
+}
+
+function retryAfterMs(error: unknown): number {
+  if (typeof error !== "object" || error === null) return 0;
+  const value = (error as { retryAfterMs?: unknown }).retryAfterMs;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 0;
+  return value;
 }
 
 function isApiBackoff(error: unknown): boolean {

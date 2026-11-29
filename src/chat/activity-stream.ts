@@ -10,6 +10,10 @@ export interface ActivityStreamDeps {
   onState?: (state: "ok" | "degraded", detail: string) => void;
   /** Any body chunk, including a blank keepalive line. */
   onBytes?: () => void;
+  /** Response headers arrived and the body is about to be read. */
+  onConnected?: () => void;
+  /** The current socket is being dropped. The loop opens at most one replacement. */
+  onReconnecting?: () => void;
 }
 
 export interface ActivityStreamHandle {
@@ -35,11 +39,16 @@ export function startActivityStream(deps: ActivityStreamDeps): ActivityStreamHan
         if (stopped) return;
         if (signal.aborted) continue;
         const response = await deps.open(token, signal);
-        if (stopped) return;
-        if (signal.aborted) continue;
+        if (stopped || signal.aborted) {
+          await discardResponse(response);
+          if (stopped) return;
+          log.warn("Activity stream closed for reconnect");
+          continue;
+        }
         backoffMs = 1_000;
         log.info("Connected to GET /2/activity/stream");
         deps.onState?.("ok", "stream");
+        deps.onConnected?.();
         if (!response.body) {
           throw new Error("Activity stream returned no body");
         }
@@ -80,6 +89,7 @@ export function startActivityStream(deps: ActivityStreamDeps): ActivityStreamHan
     },
     reconnect() {
       if (stopped) return;
+      deps.onReconnecting?.();
       const previous = connection;
       connection = new AbortController();
       previous.abort();
@@ -141,6 +151,14 @@ async function dispatchActivityLine(
   } catch (error) {
     // Stay on the stream. Recoverable LLM asks are queued before this catch.
     log.error("Activity event handler failed", error);
+  }
+}
+
+async function discardResponse(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // The socket is already gone.
   }
 }
 

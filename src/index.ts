@@ -57,7 +57,13 @@ import {
   CHAT_DISCOVERY_INTERVAL_MS,
   CHAT_DISCOVERY_INTERVAL_WITHOUT_ACTIVITY_MS,
   ChatPoller,
+  loadChatPollConcurrency,
 } from "./chat/poller.js";
+import {
+  loadStreamLivenessConfig,
+  startStreamLivenessSupervisor,
+  type StreamLivenessState,
+} from "./chat/stream-liveness.js";
 import { openChatCipher } from "./chat/identity.js";
 import { chatHttpFromLive } from "./chat/live-http.js";
 import { ChatService } from "./chat/service.js";
@@ -384,6 +390,9 @@ async function main(): Promise<void> {
     );
   }
 
+  const streamLivenessConfig = loadStreamLivenessConfig();
+  const streamLiveness: StreamLivenessState = { lastByteAt: Date.now() };
+  let activityRuntime: Awaited<ReturnType<typeof startActivityRuntime>>;
   const activityOn = Boolean(activity.enabled && chatService);
   const chatInterval = activityOn
     ? (env.chatPollIntervalMs ?? activity.pollIntervalMs)
@@ -415,6 +424,33 @@ async function main(): Promise<void> {
               : env.chatWakeCommandMaxAgeMinutes * 60_000,
           wakeMaxGroups: env.chatWakeMaxGroups,
           historyBackfill: env.chatHistoryEnabled,
+          pollConcurrency: loadChatPollConcurrency(),
+          onPollTiming: (timing) => {
+            streamLiveness.lastPollAt = timing.startedAt;
+            if (timing.sincePreviousMs !== undefined) {
+              streamLiveness.lastPollIntervalMs = timing.sincePreviousMs;
+            }
+          },
+          onChatActivity: (atMs) => {
+            if (
+              streamLiveness.lastChatActivityAt === undefined ||
+              atMs > streamLiveness.lastChatActivityAt
+            ) {
+              streamLiveness.lastChatActivityAt = atMs;
+            }
+          },
+          streamDelivery: activityOn
+            ? {
+                connectedAt: () => streamLiveness.connectedAt,
+                missGraceMs: streamLivenessConfig.missGraceMs,
+                onMiss: () => {
+                  log.warn(
+                    "stream stale: poll found messages the stream never delivered, reconnecting",
+                  );
+                  activityRuntime?.stream?.reconnect();
+                },
+              }
+            : undefined,
         },
       )
     : undefined;
@@ -422,7 +458,7 @@ async function main(): Promise<void> {
   chatPoller?.start();
 
   const streamBytes = { at: Date.now() };
-  const activityRuntime = chatService
+  activityRuntime = chatService
     ? await startActivityRuntime({
         env,
         client,
@@ -440,13 +476,56 @@ async function main(): Promise<void> {
         policy: listen.policy,
         onSeen: (conversationId, eventId) => chatPoller?.observeFromActivity(conversationId, eventId),
         onStreamBytes: () => {
-          streamBytes.at = Date.now();
+          const at = Date.now();
+          streamBytes.at = at;
+          streamLiveness.lastByteAt = at;
+        },
+        onStreamEvent: () => {
+          const at = Date.now();
+          streamLiveness.lastEventAt = at;
+          if (
+            streamLiveness.lastChatActivityAt === undefined ||
+            at > streamLiveness.lastChatActivityAt
+          ) {
+            streamLiveness.lastChatActivityAt = at;
+          }
+        },
+        onStreamConnected: () => {
+          const at = Date.now();
+          streamLiveness.connectedAt = at;
+          streamLiveness.lastByteAt = at;
+          streamBytes.at = at;
+        },
+        onStreamReconnecting: () => {
+          streamLiveness.connectedAt = undefined;
         },
       })
     : undefined;
   if (activity.enabled && !chatService) {
     log.warn(
       "ACTIVITY_ENABLED is set but encrypted Chat is not active (no usable Chat identity and no CHAT_CONVERSATION_IDS), so Activity push was not started.",
+    );
+  }
+
+  const streamSupervisor = activityRuntime?.stream
+    ? startStreamLivenessSupervisor({
+        config: streamLivenessConfig,
+        snapshot: () => streamLiveness,
+        onReconnect: (decision) => {
+          activityRuntime?.stream?.reconnect();
+          if (decision.kind !== "poll-miss") void chatPoller?.kick();
+        },
+      })
+    : undefined;
+  if (activityRuntime?.stream) {
+    const stale =
+      streamLivenessConfig.eventStaleMs > 0
+        ? `${streamLivenessConfig.eventStaleMs}ms with no events while a chat was active in the last ${streamLivenessConfig.activeWindowMs}ms`
+        : "off";
+    const recycle =
+      streamLivenessConfig.recycleMs > 0 ? `${streamLivenessConfig.recycleMs}ms` : "off";
+    log.info(
+      `Activity stream liveness: event stale ${stale}, recycle every ${recycle}. Keepalive bytes do not count as events. A poll that finds messages the stream missed reconnects immediately. Health log every ${streamLivenessConfig.healthLogMs}ms.`,
     );
   }
 
@@ -467,6 +546,7 @@ async function main(): Promise<void> {
     client.beginShutdown();
     log.info("Shutting down");
     hangWatch?.stop();
+    streamSupervisor?.stop();
     if (historyPrune) clearInterval(historyPrune);
     llmRetryDrain.stop();
     poller.stop();
@@ -572,6 +652,10 @@ async function startActivityRuntime(options: {
   policy: ChatListenPolicy;
   onSeen?: (conversationId: string, eventId: string | undefined) => void;
   onStreamBytes?: () => void;
+  /** A JSON payload, not a blank keepalive line. */
+  onStreamEvent?: () => void;
+  onStreamConnected?: () => void;
+  onStreamReconnecting?: () => void;
 }): Promise<{ stop(): void; webhook?: ActivityWebhook; stream?: ActivityStreamHandle } | undefined> {
   if (!options.enabled) return undefined;
   options.health.markActivityEnabled();
@@ -597,12 +681,20 @@ async function startActivityRuntime(options: {
     try {
       const streamToken = requireActivityAppBearer(options.bearerToken, "stream");
       log.info("Activity stream will use ACTIVITY_BEARER_TOKEN");
+      log.info(
+        "Activity stream uses its own HTTP/2 connection, separate from polls and sends.",
+      );
       stream = startActivityStream({
         nextToken: async () => streamToken,
         open: (token, signal) => options.client.openActivityStream(token, signal),
-        onEvent: (body) => intake.handle(body),
+        onEvent: async (body) => {
+          options.onStreamEvent?.();
+          await intake.handle(body);
+        },
         onState: (state, detail) => options.health.noteActivityStream(state, detail),
         onBytes: options.onStreamBytes,
+        onConnected: options.onStreamConnected,
+        onReconnecting: options.onStreamReconnecting,
       });
     } catch (error) {
       options.health.noteActivityStream("degraded", "not started");
