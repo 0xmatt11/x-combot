@@ -108,6 +108,11 @@ const MIN_RATE_LIMIT_BACKOFF_MS = 1_000;
  */
 export const CREDITS_DEPLETED_BACKOFF_MS = 5 * 60 * 1000;
 
+/** X's 400 body when the app may not request a stream replay. */
+export function activityBackfillRejected(body: string): boolean {
+  return /backfill_minutes/i.test(body) && /not authorized/i.test(body);
+}
+
 export class LiveXClient implements XClient {
   private tokens: TokenSet;
   private readonly clientId?: string;
@@ -116,6 +121,8 @@ export class LiveXClient implements XClient {
   private readonly exitProcess: (code: number) => never;
   private refreshPromise: Promise<void> | undefined;
   private shuttingDown = false;
+  /** False after X rejects `backfill_minutes` for this app. */
+  private activityBackfillAllowed = true;
 
   constructor(options: LiveClientOptions) {
     this.tokens = options.tokens;
@@ -453,13 +460,31 @@ export class LiveXClient implements XClient {
    * was not the cause of late replies; decrypt no longer runs on this thread.
    */
   async openActivityStream(token: string, signal: AbortSignal): Promise<Response> {
-    const response = await openDedicatedActivityStream({
+    let response = await openDedicatedActivityStream({
       token,
       signal,
       origin: API_BASE,
+      backfillMinutes: this.activityBackfillAllowed ? undefined : 0,
     });
+    let text: string | undefined;
+    if (!response.ok && this.activityBackfillAllowed && response.status === 400) {
+      text = await response.text();
+      if (activityBackfillRejected(text)) {
+        // Some apps are not authorized for backfill_minutes. Stop asking for
+        // it; the Chat poll and missed-message reconnect still cover gaps.
+        this.activityBackfillAllowed = false;
+        log.warn("Activity stream: X rejected backfill_minutes; reconnecting without it");
+        text = undefined;
+        response = await openDedicatedActivityStream({
+          token,
+          signal,
+          origin: API_BASE,
+          backfillMinutes: 0,
+        });
+      }
+    }
     if (!response.ok) {
-      const text = await response.text();
+      text ??= await response.text();
       const error = new Error(
         `GET /2/activity/stream -> ${response.status}: ${text.slice(0, 300)}`,
       ) as ApiError;

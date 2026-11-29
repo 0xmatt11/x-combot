@@ -1,7 +1,7 @@
 import http2 from "node:http2";
 import { afterEach, describe, expect, it } from "vitest";
 import { openDedicatedActivityStream } from "../src/chat/activity-connection.js";
-import { headerBackoffMs } from "../src/x/live-client.js";
+import { activityBackfillRejected, headerBackoffMs } from "../src/x/live-client.js";
 
 interface Fixture {
   origin: string;
@@ -134,5 +134,28 @@ describe("dedicated Activity stream connection", () => {
     if (!session) throw new Error("missing session");
     await sessionClosed(session);
     expect(session.closed || session.destroyed).toBe(true);
+  });
+
+  it("omits backfill_minutes when asked for 0", async () => {
+    const fixture = await startServer();
+    closers.push(fixture.close);
+    const controller = new AbortController();
+    controllers.push(controller);
+    const response = await openDedicatedActivityStream({
+      token: "stream-token",
+      signal: controller.signal,
+      origin: fixture.origin,
+      backfillMinutes: 0,
+    });
+    expect(response.status).toBe(200);
+    expect(fixture.paths[0]).not.toContain("backfill_minutes");
+    controller.abort();
+  });
+
+  it("recognizes X's unauthorized backfill_minutes 400 body", () => {
+    const body =
+      '{"errors":[{"parameters":{"backfill_minutes":["2"]},"message":"Stream is not authorized to use backfill_minutes parameter"}],"title":"Invalid Request"}';
+    expect(activityBackfillRejected(body)).toBe(true);
+    expect(activityBackfillRejected('{"title":"Unauthorized"}')).toBe(false);
   });
 });
