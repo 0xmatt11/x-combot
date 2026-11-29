@@ -68,9 +68,14 @@ import {
 import {
   buildLinkroastMessages,
   LINKROAST_COOLDOWN_MS,
+  LINKROAST_MAX_TOKENS,
   LINKROAST_ON_ACK,
+  LINKROAST_TEMPERATURE,
+  LinkroastOpeners,
   linkroastFallback,
   messageHasRoastableLink,
+  pickLinkroastAngle,
+  pickLinkroastOpenerStyle,
   sanitizeLinkroastReply,
   skipsLinkroastForBotContext,
   statusAuthorHandles,
@@ -591,6 +596,11 @@ export class ModerationEngine {
    * Memory only: a restart clears the wait. Explicit `!milady` does not write here.
    */
   private readonly miladyAutoAt = new Map<string, number>();
+  /** Recent link-roast openers per chat. The next prompt is told not to reuse them. */
+  private readonly linkroastOpeners = new LinkroastOpeners();
+  /** Message ids that already received a link roast in this process. */
+  private readonly linkroastPosted = new Set<string>();
+  private readonly linkroastPostedOrder: string[] = [];
   /** Built on the first `!meow` when `deps.meow` was not injected. */
   private ownedMeow?: MeowLookup;
   /** Built on the first `!fathom` when `deps.fathom` was not injected. */
@@ -844,18 +854,19 @@ export class ModerationEngine {
       // delete with the synthetic id.
       if (options?.queueRun) await runCommand();
       else await this.runCommandCleanup(event, runCommand);
+      let trolled = false;
       if (command.name !== "troll" && command.name !== "untroll") {
-        await this.trollIfTarget(event, senderId, actions, nowMs);
+        trolled = await this.trollIfTarget(event, senderId, actions, nowMs);
       }
       if (command.name !== "linkroast") {
-        await this.linkroastIfSpam(event, senderId, actions, nowMs);
+        await this.linkroastIfSpam(event, senderId, actions, nowMs, trolled);
       }
       return actions;
     }
 
     if (await this.tryLooseGamePlay(event, senderIsAdmin, settings, actions, nowMs)) {
-      await this.trollIfTarget(event, senderId, actions, nowMs);
-      await this.linkroastIfSpam(event, senderId, actions, nowMs);
+      const trolled = await this.trollIfTarget(event, senderId, actions, nowMs);
+      await this.linkroastIfSpam(event, senderId, actions, nowMs, trolled);
       return actions;
     }
 
@@ -903,8 +914,8 @@ export class ModerationEngine {
           nowMs,
         ),
       );
-      await this.trollIfTarget(event, senderId, actions, nowMs);
-      await this.linkroastIfSpam(event, senderId, actions, nowMs);
+      const trolled = await this.trollIfTarget(event, senderId, actions, nowMs);
+      await this.linkroastIfSpam(event, senderId, actions, nowMs, trolled);
       return actions;
     }
 
@@ -994,8 +1005,8 @@ export class ModerationEngine {
       await this.awardActivityXp(event, senderId, settings, actions, nowMs, "message");
     }
 
-    await this.trollIfTarget(event, senderId, actions, nowMs);
-    await this.linkroastIfSpam(event, senderId, actions, nowMs);
+    const trolled = await this.trollIfTarget(event, senderId, actions, nowMs);
+    await this.linkroastIfSpam(event, senderId, actions, nowMs, trolled);
 
     if (!command) {
       this.store.setLastUserMessage(
@@ -1186,8 +1197,8 @@ export class ModerationEngine {
         retryAfterMs: readRetryAfterMs(error),
       });
     }
-    await this.trollIfTarget(event, senderId, actions, nowMs);
-    await this.linkroastIfSpam(event, senderId, actions, nowMs);
+    const trolled = await this.trollIfTarget(event, senderId, actions, nowMs);
+    await this.linkroastIfSpam(event, senderId, actions, nowMs, trolled);
   }
 
   private async handleLlm(
@@ -2071,23 +2082,22 @@ export class ModerationEngine {
     senderId: string,
     actions: EngineActions,
     nowMs: number,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const latest = event.text?.trim() ?? "";
-    if (!latest || !senderId || senderId === this.config.botUserId) return;
-    if (this.trollMessageIsForBot(event)) return;
+    if (!latest || !senderId || senderId === this.config.botUserId) return false;
+    if (this.trollMessageIsForBot(event)) return false;
     const listed = this.store.getTrollTarget(event.conversationId, senderId);
     if (listed) {
-      await this.postTroll(event, listed, latest, actions, nowMs, true);
-      return;
+      return this.postTroll(event, listed, latest, actions, nowMs, true);
     }
-    if (!this.store.isTrollAllEnabled(event.conversationId)) return;
+    if (!this.store.isTrollAllEnabled(event.conversationId)) return false;
     const covered = this.store.getTrollAllState(event.conversationId, senderId) ?? {
       userId: senderId,
       username: trollHandleFromUser(event.sender),
       lastMs: 0,
       roastNext: 0 as const,
     };
-    await this.postTroll(event, covered, latest, actions, nowMs, false);
+    return this.postTroll(event, covered, latest, actions, nowMs, false);
   }
 
   private async postTroll(
@@ -2097,8 +2107,8 @@ export class ModerationEngine {
     actions: EngineActions,
     nowMs: number,
     listed: boolean,
-  ): Promise<void> {
-    if (target.lastMs > 0 && nowMs - target.lastMs < TROLL_COOLDOWN_MS) return;
+  ): Promise<boolean> {
+    if (target.lastMs > 0 && nowMs - target.lastMs < TROLL_COOLDOWN_MS) return false;
     const wantRoast = target.roastNext === 1;
     const label = await this.trollLabel(
       target,
@@ -2135,6 +2145,7 @@ export class ModerationEngine {
       );
     }
     await this.reply(event.conversationId, reply, actions);
+    return true;
   }
 
   /**
@@ -2183,7 +2194,9 @@ export class ModerationEngine {
 
   /**
    * Roast an unsolicited link while `!linkroast` is on in this conversation.
-   * One reply per sender per cooldown. The bot's own messages never reach here.
+   * One short roast per message, even when the text has several links.
+   * A troll reply for this same message suppresses the roast so the chat
+   * does not get two of them. The bot's own messages never reach here.
    * A `!` or `/` command line is left to the command, even when it contains a URL.
    * A reply to the bot, or a message aimed at the bot, is context and is not roasted.
    */
@@ -2192,6 +2205,7 @@ export class ModerationEngine {
     senderId: string,
     actions: EngineActions,
     nowMs: number,
+    alreadyRoasted = false,
   ): Promise<void> {
     if (!senderId || senderId === this.config.botUserId) return;
     if (isCommandMessage(event.text)) return;
@@ -2210,8 +2224,10 @@ export class ModerationEngine {
     ) {
       return;
     }
+    if (alreadyRoasted) return;
     const last = this.store.getLinkroastLastMs(event.conversationId, senderId);
     if (last !== undefined && nowMs - last < LINKROAST_COOLDOWN_MS) return;
+    if (!this.claimLinkroast(event)) return;
 
     const label = await this.linkroastLabel(event, senderId);
     let reply: string;
@@ -2222,8 +2238,22 @@ export class ModerationEngine {
       reply = linkroastFallback(label, () => this.nextRandom());
     }
     reply = sanitizeLinkroastReply(reply, label, [senderId], () => this.nextRandom());
+    this.linkroastOpeners.remember(event.conversationId, reply);
     this.store.markLinkroastSent(event.conversationId, senderId, nowMs);
     await this.reply(event.conversationId, reply, actions);
+  }
+
+  /** One link roast per inbound message id, including a second call in the same turn. */
+  private claimLinkroast(event: DmEvent): boolean {
+    const key = `${event.conversationId}\0${event.id}`;
+    if (this.linkroastPosted.has(key)) return false;
+    this.linkroastPosted.add(key);
+    this.linkroastPostedOrder.push(key);
+    if (this.linkroastPostedOrder.length > 200) {
+      const old = this.linkroastPostedOrder.shift();
+      if (old) this.linkroastPosted.delete(old);
+    }
+    return true;
   }
 
   private async composeLinkroast(
@@ -2257,7 +2287,15 @@ export class ModerationEngine {
     }
     try {
       const answer = await this.llmClient.complete(
-        buildLinkroastMessages({ label, latest, posts }),
+        buildLinkroastMessages({
+          label,
+          latest,
+          posts,
+          recentOpeners: this.linkroastOpeners.recent(event.conversationId),
+          angle: pickLinkroastAngle(rng),
+          openerStyle: pickLinkroastOpenerStyle(rng),
+        }),
+        { temperature: LINKROAST_TEMPERATURE, maxTokens: LINKROAST_MAX_TOKENS },
       );
       return sanitizeLinkroastReply(answer, label, [event.senderId ?? ""], rng);
     } catch (error) {

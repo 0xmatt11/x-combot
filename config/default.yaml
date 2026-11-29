@@ -32,7 +32,7 @@ help: |
   !lastwords — one dramatic or dumb last line
   !obituary — short fake roast obituary. @user, a reply, or you
   !finalboss — a ridiculous video-game boss goes down
-  !linkroast on — two-paragraph brutal roast of any link or shared post, including Sent a post. No XP (!linkroast off). Skips links replied to the bot or aimed at the bot
+  !linkroast on — one short vulgar roast, 1 or 2 sentences, of any link or shared post, including Sent a post. No XP (!linkroast off). Skips links replied to the bot or aimed at the bot. One roast per message
   !xp — your level. !top — leaderboard. Reply + or - on a message
 
   Chat

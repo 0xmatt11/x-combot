@@ -32,8 +32,13 @@ export interface LlmCompletion {
   toolCalls: LlmToolCall[];
 }
 
+export interface LlmCompleteOptions {
+  temperature?: number;
+  maxTokens?: number;
+}
+
 export interface LlmClient {
-  complete(messages: ChatMessage[]): Promise<string>;
+  complete(messages: ChatMessage[], options?: LlmCompleteOptions): Promise<string>;
   /**
    * Optional multimodal check. OpenAI-compatible providers (OpenAI, Grok/xAI, local)
    * implement this. Text chat does not require it.

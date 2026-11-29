@@ -2,6 +2,7 @@ import { log } from "../log.js";
 import type {
   ChatMessage,
   LlmClient,
+  LlmCompleteOptions,
   LlmCompletion,
   LlmToolCall,
   LlmToolDefinition,
@@ -50,8 +51,14 @@ export class OpenAiCompatibleClient implements LlmClient {
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
-  async complete(messages: ChatMessage[]): Promise<string> {
-    const turn = await this.post(messages.map(toWire), 0.4, this.timeoutMs);
+  async complete(messages: ChatMessage[], options?: LlmCompleteOptions): Promise<string> {
+    const turn = await this.post(
+      messages.map(toWire),
+      options?.temperature ?? 0.4,
+      this.timeoutMs,
+      undefined,
+      options?.maxTokens,
+    );
     if (!turn.content) throw new Error("LLM returned an empty reply");
     return turn.content;
   }
@@ -96,6 +103,7 @@ export class OpenAiCompatibleClient implements LlmClient {
     temperature: number,
     timeoutMs: number,
     tools?: readonly LlmToolDefinition[],
+    maxTokens?: number,
   ): Promise<LlmCompletion> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -108,6 +116,9 @@ export class OpenAiCompatibleClient implements LlmClient {
       model: this.model,
       messages,
       temperature,
+    };
+    if (maxTokens !== undefined && maxTokens > 0) {
+      body.max_tokens = maxTokens;
     };
     if (tools && tools.length > 0) {
       body.tools = tools.map((tool) => ({
