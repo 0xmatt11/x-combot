@@ -64,7 +64,8 @@ import {
   startStreamLivenessSupervisor,
   type StreamLivenessState,
 } from "./chat/stream-liveness.js";
-import { openChatCipher } from "./chat/identity.js";
+import { attachDecryptWorker } from "./chat/decrypt-worker.js";
+import { openChatCipher, readKeyFile } from "./chat/identity.js";
 import { chatHttpFromLive } from "./chat/live-http.js";
 import { ChatService } from "./chat/service.js";
 import type { LlmClient } from "./llm/client.js";
@@ -519,13 +520,13 @@ async function main(): Promise<void> {
     : undefined;
   if (activityRuntime?.stream) {
     const stale =
-      streamLivenessConfig.eventStaleMs > 0
-        ? `${streamLivenessConfig.eventStaleMs}ms with no events while a chat was active in the last ${streamLivenessConfig.activeWindowMs}ms`
+      streamLivenessConfig.byteStaleMs > 0
+        ? `${streamLivenessConfig.byteStaleMs}ms with no bytes, keepalive included`
         : "off";
     const recycle =
       streamLivenessConfig.recycleMs > 0 ? `${streamLivenessConfig.recycleMs}ms` : "off";
     log.info(
-      `Activity stream liveness: event stale ${stale}, recycle every ${recycle}. Keepalive bytes do not count as events. A poll that finds messages the stream missed reconnects immediately. Health log every ${streamLivenessConfig.healthLogMs}ms.`,
+      `Activity stream liveness: no bytes for ${stale}, recycle every ${recycle}. Keepalive bytes count. A poll that finds messages the stream missed reconnects immediately. Health log every ${streamLivenessConfig.healthLogMs}ms includes event-loop delay.`,
     );
   }
 
@@ -600,12 +601,24 @@ async function openChatService(
 ): Promise<ChatService | undefined> {
   if (!listen.enabled) return undefined;
   try {
-    const cipher = await openChatCipher({
+    const opened = await openChatCipher({
       userId: botUserId,
       keysPath: env.chatKeysPath,
       pin: env.chatPin,
       loadPublicKeys: () => client.getUserPublicKeys(botUserId),
     });
+    const keyFile = readKeyFile(env.chatKeysPath);
+    if (!keyFile) {
+      throw new Error(
+        `Chat identity opened but ${env.chatKeysPath} is missing, so decrypt cannot move off the main thread.`,
+      );
+    }
+    const cipher = await attachDecryptWorker(opened, {
+      privateKeysB64: keyFile.private_keys_b64,
+      version: keyFile.version,
+      userId: keyFile.user_id,
+    });
+    log.info("Chat decrypt runs on a worker thread. Encrypt stays with the loaded identity.");
     if (listen.policy.mode === "all") {
       const denied = [...listen.policy.deny];
       log.info(
@@ -682,7 +695,7 @@ async function startActivityRuntime(options: {
       const streamToken = requireActivityAppBearer(options.bearerToken, "stream");
       log.info("Activity stream will use ACTIVITY_BEARER_TOKEN");
       log.info(
-        "Activity stream uses its own HTTP/2 connection, separate from polls and sends.",
+        "Activity stream uses its own HTTP/2 connection. Decrypt does not run on this thread.",
       );
       stream = startActivityStream({
         nextToken: async () => streamToken,
@@ -693,7 +706,20 @@ async function startActivityRuntime(options: {
         },
         onState: (state, detail) => options.health.noteActivityStream(state, detail),
         onBytes: options.onStreamBytes,
-        onConnected: options.onStreamConnected,
+        onConnected: () => {
+          options.onStreamConnected?.();
+          if (!options.subscribe) return;
+          void ensureChatActivitySubscription(
+            options.client,
+            options.botUserId,
+            options.bearerToken,
+          ).catch((error: unknown) => {
+            log.error(
+              "Could not confirm chat.received after the Activity stream connected.",
+              error,
+            );
+          });
+        },
         onReconnecting: options.onStreamReconnecting,
       });
     } catch (error) {

@@ -30,6 +30,32 @@ export function boundSigningEntries(
   return { entries, unboundVersions };
 }
 
+/** Same binding as {@link boundSigningEntries}, awaiting a worker-side verify. */
+export async function boundSigningEntriesAsync(
+  keys: RemotePublicKey[],
+  verify: (
+    identityPublicKey: string,
+    signingPublicKey: string,
+    signature: string,
+  ) => Promise<boolean>,
+): Promise<{ entries: SigningKeyEntry[]; unboundVersions: string[] }> {
+  const entries: SigningKeyEntry[] = [];
+  const unboundVersions: string[] = [];
+  for (const key of keys) {
+    const signature = normalizeStandardBase64(key.identityPublicKeySignature);
+    const bound = await firstBindingAsync(key.publicKey, key.signingPublicKey, signature, verify);
+    if (!bound) {
+      unboundVersions.push(key.publicKeyVersion);
+      const identity = keyEncodings(key.publicKey)[0] ?? normalizeStandardBase64(key.publicKey);
+      const signing = keyEncodings(key.signingPublicKey)[0] ?? normalizeStandardBase64(key.signingPublicKey);
+      entries.push(entry(key, identity, signing, signature));
+      continue;
+    }
+    entries.push(entry(key, bound.identity, bound.signing, signature));
+  }
+  return { entries, unboundVersions };
+}
+
 function entry(
   key: RemotePublicKey,
   identity: string,
@@ -56,6 +82,29 @@ function firstBinding(
     for (const signing of keyEncodings(signingKey)) {
       try {
         if (verify(identity, signing, signature)) return { identity, signing };
+      } catch {
+        // try the next encoding
+      }
+    }
+  }
+  return undefined;
+}
+
+async function firstBindingAsync(
+  identityKey: string,
+  signingKey: string,
+  signature: string,
+  verify: (
+    identityPublicKey: string,
+    signingPublicKey: string,
+    signature: string,
+  ) => Promise<boolean>,
+): Promise<{ identity: string; signing: string } | undefined> {
+  if (!signature) return undefined;
+  for (const identity of keyEncodings(identityKey)) {
+    for (const signing of keyEncodings(signingKey)) {
+      try {
+        if (await verify(identity, signing, signature)) return { identity, signing };
       } catch {
         // try the next encoding
       }

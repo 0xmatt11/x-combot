@@ -1522,9 +1522,13 @@ describe("public_keys fetch summary", () => {
     now += 60_000;
     await chat.pullNew(GROUP, "evt-old", 10);
     expect(http.keyGets).toEqual([GROK]);
+    const decrypts = cipher.calls.length;
     now += 15 * 60 * 1000;
     await chat.pullNew(GROUP, "evt-old", 10);
-    expect(http.keyGets).toEqual([GROK, GROK]);
+    // Remembered after the refresh settled. The delay elapsing does not
+    // fetch or decrypt that ciphertext again until the sender's keys change.
+    expect(http.keyGets).toEqual([GROK]);
+    expect(cipher.calls.length).toBe(decrypts);
   });
 
   it("deletes a muted non-admin from the envelope sequence when decrypt still fails", async () => {

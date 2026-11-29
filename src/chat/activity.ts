@@ -177,12 +177,42 @@ export function chatReceivedSubscriptionBody(
 }
 
 export function hasChatReceivedSubscription(body: unknown, userId: string): boolean {
+  return subscriptionRecords(body).some((sub) => isChatReceivedForUser(sub, userId));
+}
+
+/** Recreate when `expires_at` is missing a usable window. No expiry means it stays. */
+export const ACTIVITY_SUBSCRIPTION_RENEW_WITHIN_MS = 10 * 60_000;
+
+/**
+ * True when a `chat.received` row for this user exists and is not expired
+ * or inside {@link ACTIVITY_SUBSCRIPTION_RENEW_WITHIN_MS}. A row with no
+ * `expires_at` does not expire.
+ */
+export function chatReceivedSubscriptionUsable(
+  body: unknown,
+  userId: string,
+  now = Date.now(),
+): boolean {
   return subscriptionRecords(body).some((sub) => {
-    const type = stringOf(sub.event_type ?? sub.eventType);
-    const filter = asRecord(sub.filter);
-    const id = filter ? stringOf(filter.user_id ?? filter.userId) : undefined;
-    return type === "chat.received" && id === userId;
+    if (!isChatReceivedForUser(sub, userId)) return false;
+    const expires = subscriptionExpiresAtMs(sub);
+    if (expires === undefined) return true;
+    return expires - now > ACTIVITY_SUBSCRIPTION_RENEW_WITHIN_MS;
   });
+}
+
+function isChatReceivedForUser(sub: Record<string, unknown>, userId: string): boolean {
+  const type = stringOf(sub.event_type ?? sub.eventType);
+  const filter = asRecord(sub.filter);
+  const id = filter ? stringOf(filter.user_id ?? filter.userId) : undefined;
+  return type === "chat.received" && id === userId;
+}
+
+function subscriptionExpiresAtMs(sub: Record<string, unknown>): number | undefined {
+  const raw = stringOf(sub.expires_at ?? sub.expiresAt);
+  if (!raw) return undefined;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : undefined;
 }
 
 export function subscriptionRecords(body: unknown): Record<string, unknown>[] {

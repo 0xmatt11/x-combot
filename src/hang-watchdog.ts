@@ -7,8 +7,8 @@ export const HANG_HEARTBEAT_MS = 60_000;
 export const HANG_WALL_JUMP_MS = 3 * 60_000;
 /**
  * No Activity stream bytes or keepalive for this long is a dead socket.
- * Blank keepalives refresh this clock. A socket that stays up but stops
- * delivering events is handled separately (`ACTIVITY_STREAM_EVENT_STALE_MS`).
+ * Blank keepalives refresh this clock. The stream supervisor reconnects
+ * sooner, after `ACTIVITY_STREAM_BYTE_STALE_MS` with no bytes at all.
  */
 export const HANG_STREAM_STALE_MS = 5 * 60_000;
 /** After a forced reconnect, wait this long for bytes before exiting. */

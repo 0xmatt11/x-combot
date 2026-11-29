@@ -170,6 +170,8 @@ export interface LoadedChatIdentity {
 export interface ChatCipher {
   /** Set when the cipher was opened from a key file or a Juicebox unlock. */
   identity?: LoadedChatIdentity;
+  /** Set when decrypt runs on a worker. Sync ciphers leave this unset. */
+  readonly decryptOffThread?: boolean;
   setSigningKeys(keys: SigningKeyEntry[]): void;
   /**
    * `conversationKeys` are versions this process already unwrapped. Encrypt
@@ -197,6 +199,42 @@ export interface ChatCipher {
   /** Encrypt a reply to an existing Chat message. Same payload shape as `encryptMessage`. */
   encryptReply(conversationId: string, text: string, options?: EncryptReplyOptions): SendPayload;
   /** Streaming encrypt for Chat media (`encryptStream` / secretstream). */
+  encryptStream(plaintext: Uint8Array, conversationKey: Uint8Array): Uint8Array;
+  prepareMessageDelete(
+    conversationId: string,
+    sequenceIds: string[],
+    deleteForAll: boolean,
+  ): ActionSignature;
+  prepareConversationKeyChange(params: {
+    conversationId: string;
+    publicKeys: PublicKeyMaterial[];
+  }): PreparedKeyChange;
+  signingPublicKey(): string;
+}
+
+/**
+ * What {@link ChatService} accepts. A worker cipher returns promises from the
+ * three methods that must not run on the Activity thread. A sync cipher's
+ * methods are still assignable here.
+ */
+export interface RuntimeChatCipher {
+  identity?: LoadedChatIdentity;
+  readonly decryptOffThread?: boolean;
+  setSigningKeys(keys: SigningKeyEntry[]): void | Promise<void>;
+  decryptEvents(
+    eventsB64: string[],
+    signingKeys?: SigningKeyEntry[],
+    conversationKeys?: ConversationKeySet,
+  ): DecryptEventsResult | Promise<DecryptEventsResult>;
+  verifyKeyBinding(
+    identityPublicKey: string,
+    signingPublicKey: string,
+    identityPublicKeySignature: string,
+  ): boolean | Promise<boolean>;
+  matchesRegisteredKey(publicKey: string): boolean;
+  loadedIdentity(): LoadedChatIdentity | undefined;
+  encryptMessage(conversationId: string, text: string, options?: EncryptMessageOptions): SendPayload;
+  encryptReply(conversationId: string, text: string, options?: EncryptReplyOptions): SendPayload;
   encryptStream(plaintext: Uint8Array, conversationKey: Uint8Array): Uint8Array;
   prepareMessageDelete(
     conversationId: string,
