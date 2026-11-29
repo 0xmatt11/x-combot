@@ -447,10 +447,10 @@ export class LiveXClient implements XClient {
   }
 
   /**
-   * Long-lived Activity stream on its own HTTP/2 session. Does not parse the
-   * body; the caller reads NDJSON. The session is not the shared fetch client,
-   * so a wedged flow-control window cannot pin polls and the stream together.
-   * 429/402 throw with `retryAfterMs`, matching the pollers.
+   * Long-lived Activity stream on its own HTTP/2 session, with
+   * `backfill_minutes=2`. Does not parse the body; the caller reads NDJSON.
+   * 429/402 throw with `retryAfterMs`, matching the pollers. A shared session
+   * was not the cause of late replies; decrypt no longer runs on this thread.
    */
   async openActivityStream(token: string, signal: AbortSignal): Promise<Response> {
     const response = await openDedicatedActivityStream({

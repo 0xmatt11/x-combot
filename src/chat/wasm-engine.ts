@@ -163,6 +163,13 @@ export function wrapCipher(inner: XdkLike, identity?: LoadedChatIdentity): ChatC
     setSigningKeys(keys) {
       inner.setSigningKeys(keys);
     },
+    /**
+     * chat-xdk stays at 0.5.0. This call verifies every signing key passed,
+     * on every call. 0.7.x does not cache that ECDSA work either: stored keys
+     * get the same identity-binding check as keys passed in, and
+     * `setCacheKeys` caches conversation keys only. The worker passes a
+     * per-call subset and retries with the full list after a key mismatch.
+     */
     decryptEvents(eventsB64, signingKeys, priorKeys) {
       const signing = signingKeys && signingKeys.length > 0 ? signingKeys : undefined;
       remember(priorKeys);

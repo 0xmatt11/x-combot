@@ -6,6 +6,7 @@ import { MockLlmClient } from "../src/llm/mock.js";
 import {
   ChatActivityIntake,
   chatReceivedSubscriptionBody,
+  chatReceivedSubscriptionUsable,
   crcResponseToken,
   hasChatReceivedSubscription,
   parseActivityChat,
@@ -654,6 +655,14 @@ describe("Activity subscription", () => {
     expect(created).toEqual([chatReceivedSubscriptionBody("bot-1", true)]);
     expect(hasChatReceivedSubscription({
       data: [{ event_type: "chat.received", filter: { user_id: "bot-1" } }],
+    }, "bot-1")).toBe(true);
+    const soon = new Date(Date.now() + 60_000).toISOString();
+    const later = new Date(Date.now() + 60 * 60_000).toISOString();
+    expect(chatReceivedSubscriptionUsable({
+      data: [{ event_type: "chat.received", filter: { user_id: "bot-1" }, expires_at: soon }],
+    }, "bot-1")).toBe(false);
+    expect(chatReceivedSubscriptionUsable({
+      data: [{ event_type: "chat.received", filter: { user_id: "bot-1" }, expires_at: later }],
     }, "bot-1")).toBe(true);
   });
 

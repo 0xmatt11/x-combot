@@ -6,16 +6,19 @@ import { headerBackoffMs } from "../src/x/live-client.js";
 interface Fixture {
   origin: string;
   sessions: http2.ServerHttp2Session[];
+  paths: string[];
   close: () => Promise<void>;
 }
 
 async function startServer(): Promise<Fixture> {
   const sessions: http2.ServerHttp2Session[] = [];
+  const paths: string[] = [];
   const server = http2.createServer();
   server.on("session", (session) => {
     sessions.push(session);
   });
   server.on("stream", (stream, headers) => {
+    paths.push(String(headers[":path"] ?? ""));
     const authorization = headers.authorization;
     if (authorization === "Bearer limited") {
       stream.respond({ ":status": 429, "retry-after": "12" });
@@ -39,6 +42,7 @@ async function startServer(): Promise<Fixture> {
   return {
     origin: `http://127.0.0.1:${address.port}`,
     sessions,
+    paths,
     close: () =>
       new Promise((resolve) => {
         server.close(() => resolve());
@@ -89,6 +93,7 @@ describe("dedicated Activity stream connection", () => {
       origin: fixture.origin,
     });
     expect(response.status).toBe(200);
+    expect(fixture.paths[0]).toContain("backfill_minutes=2");
     expect(await readText(response)).toContain("chat.received");
     expect(fixture.sessions).toHaveLength(1);
     const opened = fixture.sessions[0];
