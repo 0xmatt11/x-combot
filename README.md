@@ -4,7 +4,7 @@ ComBot-style moderation for **classic X group DMs** and **encrypted X Chat group
 
 The live bot account is **@miladybot669**. The handle is not hardcoded: startup calls `GET /2/users/me` and uses that account. Authorize that account. `BOT_USER_ID`, when set, must be the same numeric id as the token.
 
-Other chat bots can kick and delete anyone's messages when those apps expose those actions. X does not. This bot implements the closest documented calls and is explicit about the rest.
+The bot does delete messages. `!purge`, soft-mute, `!del`, and the 15-minute command cleanup all call the documented delete APIs. Encrypted Chat uses `delete_for_all`, so a group admin can remove anyone's message. Classic group DMs cannot: `DELETE /2/dm_events/:id` succeeds only for events this account sent. There is still no kick API.
 
 ## What it actually does
 
@@ -29,9 +29,9 @@ Other chat bots can kick and delete anyone's messages when those apps expose tho
 | You might expect | What this process does |
 | --- | --- |
 | Kick or ban | `!kick` warns, locally soft-mutes, and DMs admins. A human removes the user in the X app. There is no documented remove-member call. Add-member rotates the key; `!kick` does not call it. |
-| Delete someone else's classic DM | `DELETE /2/dm_events/:id` succeeds only for events this account sent. `!purge` uses that same call and reports how many of the recent messages actually deleted. |
-| Delete in an encrypted group | `POST /2/chat/conversations/:id/messages/delete` with `delete_for_all` and a list of sequence ids. Documented for messages this account sent, and for other people's messages when this account administers the group. Needs a sequence id this process has seen. `!purge` batches those ids and stops when X rate-limits deletes. |
-| Soft-mute in the X client | Local only, and forward-only. New messages and commands from a muted member are ignored and deleted as they arrive. Messages already in the chat stay. They can still type in X. |
+| Delete someone else's classic DM | `DELETE /2/dm_events/:id` succeeds only for events this account sent. That is a hard limit. `!purge` reports how many deletes succeeded and how many failed. |
+| Delete in an encrypted group | `POST /2/chat/conversations/:id/messages/delete` with `delete_for_all` (never `delete_for_self`). chat-xdk `prepareMessageDelete` signs that action. A group admin can delete any member's message. The id is the envelope sequence id, or the numeric event id when the list omits `sequence_id`. `!purge` skips ids already stamped deleted and keeps paging until N live messages are deleted or history runs out. |
+| Soft-mute in the X client | Local only, and forward-only. New text, media, replies, reactions, and edits from a muted member are deleted as they arrive, on the Activity stream and on the catch-up poll. A decrypt failure still deletes, using the envelope sequence id, and writes a placeholder history row plus a `delete-on-mute` audit. Messages already in the chat stay. They can still type in X. |
 | Communities, Spaces | Unused. Group DMs, encrypted Chat, and classic 1:1 admin DMs are the surfaces. `!troll` also reads a user's public posts (`GET /2/users/:id/tweets`). |
 | App-only bearer for DMs or Chat send | Reads and writes need the user token (`dm.read` / `dm.write`). |
 
@@ -358,11 +358,11 @@ Admins are `BOT_OWNER_ID`, anyone in `ADMIN_IDS`, and users added with `!admin a
 | `!warns @user` | Show the count |
 | `!unwarn @user` | Remove one warning |
 | `!kick @user [reason]` | Warn + soft-mute + notify. No API kick |
-| `!mute @user [minutes]` | Local soft-mute for 6 hours when minutes are omitted. New messages and commands are deleted as they arrive, including a message that fails to decrypt. Admins are exempt. Messages already in the chat stay |
+| `!mute @user [minutes]` | Local soft-mute for 6 hours when minutes are omitted. New text, media, replies, reactions, and edits are deleted as they arrive, including when decrypt fails. The fallback runs on the first failure and does not wait for a signing-key refresh. Admins are exempt. Messages already in the chat stay |
 | `!unmute @user` | Clear it |
 | `!audit [n]` | Owner, `ADMIN_IDS`, and per-group admins. Recent moderation actions in this group (`!auditlog` is the same). Default 10, max 30. Each row is time, action, who did it, the target when there is one, and success or the error (including a delete HTTP 400) |
 | `!del [event_id]` | Classic DMs: own events only. Chat: `delete_for_all` for own messages, or others' when this account is a group admin. A numeric id is a sequence id. UUID message ids are not accepted. With no argument, Chat uses the last user message this process saw |
-| `!purge <n>` | Delete the last n messages in this chat. Starts at the most recent message and walks backward. Not oldest-first. n is any positive integer (the count to delete), hard cap 100. 25, 50, and 100 are examples, not the only sizes. The `!purge` line is not one of the n. Classic DMs: `DELETE /2/dm_events/:id` succeeds only for events this account sent, so other people's messages stay and the reply counts successes (`Deleted K of N. X only lets the bot delete its own events`). Encrypted Chat sends sequence ids in batches of 100 (the OpenAPI schema and chat-xdk set no smaller cap; one action signature covers each batch). A 429 stops the rest of that purge and later purges wait out the backoff instead of calling X. The reply says when deletes were rate-limited, when a message had no sequence id, and when X actually returned a permission error. A 400 on a batch is split until only the bad id is skipped. One history read (up to 5 pages of 100, the same conversation events list `!summarize` uses). A failed history read deletes nothing |
+| `!purge <n>` | Delete the last n live messages, newest first. Not oldest-first. n is any positive integer (hard cap 100). Already-deleted ids are skipped and evicted from the recent-id window, so a second purge does not resubmit them. A 400 on an id this process already stamped is "already gone" and does not count toward n. History keeps paging (up to 25 pages of 100) until n live messages are deleted or history runs out. The `!purge` line is deleted too and is not one of the n. Bot lines posted while the command runs are deleted; the result line stays. Classic DMs: `DELETE /2/dm_events/:id` succeeds only for events this account sent. Encrypted Chat sends `delete_for_all` in batches of 100. The reply says deleted vs failed, plus rate limit, missing sequence id, or a real permission error. A successful batch is logged with the count and truncated ids |
 | `!note` / `!note key` / `!note key text` | List or save a note |
 | `!get key` | Read a note |
 | `!set <key> <value>` | Per conversation. Keys: `welcome_enabled`, `welcome_text`, `leave_enabled`, `leave_text`, `rules`, `help`, `flood_max_messages`, `flood_window_ms`, `flood_mute_ms`, `warn_limit`, `auto_mute_ms`, `llm_enabled`, `llm_allow` (`everyone`\|`admins`), `llm_context_mode` (`none`\|`recent`\|`full`\|`conversation`), `llm_recent_messages`, `xp_enabled` (`on`\|`off`). `flood_max_messages` of `0` or less, or `flood_window_ms` of `0`, disables flood for that conversation |
@@ -1183,7 +1183,7 @@ Tests use `MockXClient` and `MockLlmClient`. Production uses `fetch` against `ht
 
 - No documented kick or remove-participant endpoint on classic DMs or Chat.
 - No v2 streaming for classic group DMs. Encrypted Chat can use Activity `chat.received`.
-- Delete of another participant's classic DM is not in the documented v2 contract. `!purge` cannot exceed that. It reports how many deletes succeeded.
-- Chat delete still needs a sequence id this process has seen. Messages this account sent can be deleted; other people's messages also need this account to be a group admin. `!purge <n>` deletes the last n messages, newest first (any positive integer, hard cap 100), in batches. A rate limit stops the purge and is what the reply reports.
+- Delete of another participant's classic DM is not in the documented v2 contract. `!purge` cannot exceed that. It reports how many deletes succeeded and how many failed.
+- Chat delete needs a sequence id. `delete_for_all` removes any message when this account is a group admin. `!purge <n>` deletes n live messages, newest first (hard cap 100), skips ids already deleted, and also deletes the command line. A rate limit stops the purge and is what the reply reports. Command cleanup does not retry an id already stamped deleted, and it stops when the bot is no longer a member of the group.
 - The local key file is unencrypted identity material. Do not log or commit it.
 - chat-xdk wraps one public key version per user (the newest in the list). One rotate cannot wrap every historical key for the same user.

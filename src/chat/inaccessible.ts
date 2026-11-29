@@ -21,6 +21,17 @@ export class ChatConversationInaccessibleError extends Error {
   }
 }
 
+/**
+ * Delete and history errors that mean this account is not in the group.
+ * Distinct from "not deletable" on an id this account already removed.
+ * The Chat delete 400 uses "not a member"; a 404 uses "not a participant".
+ */
+export function isNotAMemberError(error: unknown): boolean {
+  const message =
+    error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return /not a member|not a participant|conversation not found/i.test(message);
+}
+
 export function isConversationInaccessibleError(error: unknown): boolean {
   if (error instanceof ChatConversationInaccessibleError) return true;
   if (!error || typeof error !== "object") return false;
