@@ -9,7 +9,7 @@ Other chat bots can kick and delete anyone's messages when those apps expose tho
 ## What it actually does
 
 - Welcomes joins and announces leaves (`@{username} has left`) in that same chat. A voluntary leave and a remove look the same to the API. The bot does not announce itself. A reconnect or restart does not repeat a leave it already announced.
-- Public `!help` is a short menu: fun, chat, media, and games. One line per idea, not a writeup of every alias. Admin commands are `!admin` only.
+- Public `!help` lists the commands people use most, one short line each, and ends with the repo link. `!help all` and `!commands` print the full list. Admin commands are `!admin` only.
 - Admin commands: warn, kick (soft-mute only), mute, delete, purge, notes, per-group settings, admin allowlist. They are listed by `!admin`, not by `!help`. `!auth` and `!status` are owner-only (`BOT_OWNER_ID`). Admins cannot run them. `!auth` unlocks a new encrypted Chat group; until that account sends it, the group stays silent. `!status` is the health snapshot.
 - `!cheese` posts a few kitten photos and a few cheese photos (separate images, not one combined picture). Search is DuckDuckGo, then Bing, then Reddit. Extra words are ignored. It does not open grok.com/imagine and it does not call api.x.ai.
 - `!meow` posts one random cute kitten photo. `!meow 5` posts that many in one message (max 100; a higher count is clamped and the bot says so). A bad count gets a short usage hint. Cataas is tried first (a still tagged kitten and cute). If that fails, it uses the Wikimedia bank (`config/kitten-bank.txt`). The post is the image only. It does not open grok.com/imagine and it does not call api.x.ai.
@@ -285,7 +285,7 @@ User command messages auto-delete after 15 minutes when the API allows. A muted 
 
 Encrypted Chat still posts the bot reply immediately as an `encryptReply` under the command, with the `@handle` mention. Fifteen minutes later the cleanup calls `POST /2/chat/conversations/:id/messages/delete` with `delete_for_all` and only that command's `sequence_id`. The id is read then from local history and `chat_message_index`, not from the value saved when the command arrived. A delete HTTP 400 is logged with the posted `sequence_ids` and `delete_message_action` (not the signature or keys) and retried once with the events-list sequence id when that id is different. The body does not include the reply's sequence id and does not send `media_hash_keys`. Chat delete removes the listed sequences only. The reply is its own message: `encryptReply` copies a `replying_to_preview` into the reply when it is sent, and the reply keeps its own text, mention entity, and media. Deleting the command does not delete or hide that reply. After the parent sequence is gone, the quote strip on the reply can show the command as deleted. The reply bubble stays in the chat with its text, pictures, and `@mention`. A command with no sequence id is skipped and logged. The `!auth` bang is deleted on that timer. The confirmation stays in the chat. The `chat_authorizations` row is what keeps the group unlocked.
 
-In chat, `!help` is the short menu below. Later sections are the full behavior. `!set help` replaces that public text only.
+In chat, bare `!help` is the short list in `help_short` (`config/default.yaml`). `!help all` and `!commands` print the full `help` text, which is the list below. Later sections are the full behavior. `!set help` replaces that full list only, not the short menu.
 
 **Fun**
 

@@ -796,10 +796,15 @@ describe("!request help and env", () => {
     );
     try {
       await engine.processEvent(
-        message({ id: "h1", senderId: alice.id, text: "!help" }),
+        message({ id: "h1", senderId: alice.id, text: "!help all" }),
       );
       expect(client.sent[0]?.text).toMatch(/!request <idea>/);
       expect(client.sent[0]?.text).toMatch(/!featurerequest/);
+      await engine.processEvent(
+        message({ id: "h2", senderId: alice.id, text: "!help" }),
+      );
+      expect(client.sent[1]?.text).not.toMatch(/!request <idea>/);
+      expect(client.sent[1]?.text).toMatch(/https:\/\/github\.com\/0xmatt11\/x-combot/);
     } finally {
       store.close();
     }

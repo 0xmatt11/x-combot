@@ -13,6 +13,14 @@ describe("parseCommand", () => {
     expect(parseCommand("!help")).toEqual({ name: "help" });
     expect(parseCommand("/rules")).toEqual({ name: "rules" });
     expect(parseCommand("  !HELP  ")).toEqual({ name: "help" });
+    expect(parseCommand("!help all")).toEqual({ name: "help", all: true });
+    expect(parseCommand("!HELP ALL please")).toEqual({ name: "help", all: true });
+    expect(parseCommand("/help all")).toEqual({ name: "help", all: true });
+    expect(parseCommand("!commands")).toEqual({ name: "help", all: true });
+    expect(parseCommand("/COMMANDS")).toEqual({ name: "help", all: true });
+    expect(parseCommand("!help please")).toEqual({ name: "help" });
+    expect(parseUnknownBang("!commands")).toBeUndefined();
+    expect(parseUnknownBang("!help")).toBeUndefined();
   });
 
   it("parses !status like other bangs and ignores extra words", () => {

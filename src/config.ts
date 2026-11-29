@@ -108,6 +108,7 @@ export function resolveConversationConfig(
     leaveText: override?.leave_text?.trim() ? override.leave_text : leave.text,
     rules: override?.rules ?? defaults.rules,
     help: override?.help ?? defaults.help,
+    helpShort: defaults.help_short?.trim() || undefined,
     adminHelp: defaults.admin_help?.trim() || DEFAULT_ADMIN_HELP,
     floodMaxMessages: override?.flood_max_messages ?? defaults.flood.max_messages,
     floodWindowMs: override?.flood_window_ms ?? defaults.flood.window_ms,

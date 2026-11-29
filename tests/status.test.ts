@@ -439,8 +439,14 @@ describe("!status command", () => {
     const help = client.sent.at(-1)?.text ?? "";
     expect(help).not.toMatch(/!status — owner only/);
     expect(help).not.toMatch(/!warn @user/);
-    expect(help).toMatch(/Admin commands: !admin/);
-    expect(help).toMatch(/grok.com\/imagine/);
+    expect(help).not.toMatch(/Admin commands: !admin/);
+    expect(help).toMatch(/https:\/\/github\.com\/0xmatt11\/x-combot/);
+    await engine.processEvent(message({ id: "help-all", text: "!help all" }), nowMs);
+    const full = client.sent.at(-1)?.text ?? "";
+    expect(full).not.toMatch(/!status — owner only/);
+    expect(full).not.toMatch(/!warn @user/);
+    expect(full).toMatch(/Admin commands: !admin/);
+    expect(full).toMatch(/grok.com\/imagine/);
     await engine.processEvent(message({ id: "denied", senderId: alice.id, text: "!admin" }), nowMs);
     expect(client.sent.at(-1)?.text).toMatch(/limited to configured admins/);
     await engine.processEvent(
