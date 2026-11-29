@@ -5,7 +5,11 @@ import path from "node:path";
 export const HANG_HEARTBEAT_MS = 60_000;
 /** A gap this much larger than the heartbeat means the VM clock jumped (pause/resume). */
 export const HANG_WALL_JUMP_MS = 3 * 60_000;
-/** No Activity stream bytes or keepalive for this long is a dead socket. */
+/**
+ * No Activity stream bytes or keepalive for this long is a dead socket.
+ * Blank keepalives refresh this clock. A socket that stays up but stops
+ * delivering events is handled separately (`ACTIVITY_STREAM_EVENT_STALE_MS`).
+ */
 export const HANG_STREAM_STALE_MS = 5 * 60_000;
 /** After a forced reconnect, wait this long for bytes before exiting. */
 export const HANG_RECONNECT_GRACE_MS = 3 * 60_000;
