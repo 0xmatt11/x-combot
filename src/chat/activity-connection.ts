@@ -16,6 +16,11 @@ export interface DedicatedActivityStreamOptions {
    * with the process-wide fetch client.
    */
   origin: string;
+  /**
+   * Minutes of replay to request. Default `ACTIVITY_STREAM_BACKFILL_MINUTES`.
+   * 0 omits the parameter. X returns 400 for apps not authorized to use it.
+   */
+  backfillMinutes?: number;
 }
 
 /**
@@ -34,7 +39,8 @@ export function openDedicatedActivityStream(
   options: DedicatedActivityStreamOptions,
 ): Promise<Response> {
   const url = new URL("/2/activity/stream", options.origin);
-  url.searchParams.set("backfill_minutes", String(ACTIVITY_STREAM_BACKFILL_MINUTES));
+  const backfill = options.backfillMinutes ?? ACTIVITY_STREAM_BACKFILL_MINUTES;
+  if (backfill > 0) url.searchParams.set("backfill_minutes", String(backfill));
   const client = http2.connect(url.origin, {
     settings: { initialWindowSize: ACTIVITY_STREAM_WINDOW },
   });
