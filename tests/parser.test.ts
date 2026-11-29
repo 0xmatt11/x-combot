@@ -256,17 +256,12 @@ describe("parseCommand", () => {
     expect(parseUnknownBang("!milady please")).toBeUndefined();
   });
 
-  it("parses !undertow and keeps extra text off the lookup", () => {
-    expect(parseCommand("!undertow")).toEqual({ name: "undertow" });
-    expect(parseCommand("!UNDERTOW")).toEqual({ name: "undertow" });
-    expect(parseCommand("  /undertow  ")).toEqual({ name: "undertow" });
-    expect(parseCommand("!undertow please")).toEqual({ name: "undertow", extra: "please" });
-    expect(parseCommand("!undertow background red")).toEqual({
-      name: "undertow",
-      extra: "background red",
-    });
-    expect(parseUnknownBang("!undertow")).toBeUndefined();
-    expect(parseUnknownBang("!undertow please")).toBeUndefined();
+  it("does not register !undertow", () => {
+    expect(parseCommand("!undertow")).toBeUndefined();
+    expect(parseCommand("!UNDERTOW")).toBeUndefined();
+    expect(parseCommand("  /undertow  ")).toBeUndefined();
+    expect(parseUnknownBang("!undertow")).toEqual({ token: "!undertow", args: "" });
+    expect(parseUnknownBang("!undertow please")).toEqual({ token: "!undertow", args: "please" });
   });
 
   it("parses !fathom and keeps extra text off the lookup", () => {

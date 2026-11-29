@@ -400,7 +400,7 @@ export interface Env {
   /** SerpAPI key or Bing Image Search key. Unused by DuckDuckGo and Reddit. */
   boobsSearchApiKey?: string;
   /**
-   * Optional OpenSea key for `!undertow` and `!fathom`.
+   * Optional OpenSea key for `!fathom`.
    * Unset uses the public GraphQL search.
    * A GraphQL rate limit with no key mints a free key instead.
    * `!milady` does not use this. It reads `config/milady-bank.txt`.

@@ -33,7 +33,6 @@ export type ParsedCommand =
   | { name: "cheese"; extra?: string }
   | { name: "meow"; count?: number; capped?: boolean; extra?: string }
   | { name: "milady"; count?: number; capped?: boolean; extra?: string }
-  | { name: "undertow"; extra?: string }
   | { name: "fathom"; extra?: string }
   | { name: "imagine"; prompt: string }
   | { name: "video"; prompt: string }
@@ -121,7 +120,6 @@ const KNOWN_COMMAND_NAMES = new Set([
   "cheese",
   "meow",
   "milady",
-  "undertow",
   "fathom",
   "booties",
   "imagine",
@@ -407,8 +405,6 @@ export function parseCommand(text: string | undefined | null): ParsedCommand | u
         ? { name: "milady", count: parsed.count, capped: true }
         : { name: "milady", count: parsed.count };
     }
-    case "undertow":
-      return rest ? { name: "undertow", extra: rest } : { name: "undertow" };
     case "fathom":
       return rest ? { name: "fathom", extra: rest } : { name: "fathom" };
     case "imagine":

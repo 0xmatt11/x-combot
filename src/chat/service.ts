@@ -7,6 +7,11 @@ import {
   type SendImagesResult,
 } from "../x/image-attachments.js";
 import { log } from "../log.js";
+import {
+  CHAT_INACCESSIBLE_BACKOFF_MS,
+  ChatConversationInaccessibleError,
+  isConversationInaccessibleError,
+} from "./inaccessible.js";
 import type { Store } from "../store.js";
 import {
   CHAT_DELETE_BATCH_LIMIT,
@@ -203,6 +208,8 @@ export class ChatService {
   private readonly decryptRefreshedAt = new Map<string, number>();
   private readonly membersLoaded = new Set<string>();
   private readonly membersByConversation = new Map<string, string[]>();
+  /** After a 404 not-a-participant / conversation-not-found, skip until this time. */
+  private readonly inaccessibleUntil = new Map<string, number>();
   private readonly bindingWarned = new Set<string>();
   private readonly tokens = new Map<string, string>();
   /** Key-change blobs whose decrypt did not report an error. Failures are retried. */
@@ -298,6 +305,39 @@ export class ChatService {
     return Math.max(0, this.deleteBlockedUntil - nowMs);
   }
 
+  /**
+   * True while a 404 established that this account is not a participant.
+   * Expired entries are dropped so the next poll can retry.
+   */
+  isConversationInaccessible(conversationId: string, nowMs = this.now()): boolean {
+    const until = this.inaccessibleUntil.get(conversationId);
+    if (until === undefined) return false;
+    if (nowMs >= until) {
+      this.inaccessibleUntil.delete(conversationId);
+      return false;
+    }
+    return true;
+  }
+
+  /** Inbox discovery or Activity saw this group again, so it may be joinable. */
+  clearConversationInaccessible(conversationId: string): void {
+    this.inaccessibleUntil.delete(conversationId);
+  }
+
+  private noteInaccessible(conversationId: string, error: unknown): boolean {
+    if (!isConversationInaccessibleError(error)) return false;
+    const already = this.isConversationInaccessible(conversationId);
+    this.inaccessibleUntil.set(conversationId, this.now() + CHAT_INACCESSIBLE_BACKOFF_MS);
+    if (!already) {
+      const hours = Math.max(1, Math.round(CHAT_INACCESSIBLE_BACKOFF_MS / 3_600_000));
+      log.warn(
+        `Skipping Chat group ${conversationId}; this account is not a participant or the conversation was not found. Retrying in ${hours}h, or sooner if the group is seen again.`,
+      );
+    }
+    return true;
+  }
+
+
   constructor(
     private readonly http: ChatHttp,
     private readonly cipher: ChatCipher,
@@ -342,7 +382,18 @@ export class ChatService {
     watermarkId: string | undefined,
     maxResults: number,
   ): Promise<ChatPull> {
-    const pages = await this.loadPages(conversationId, watermarkId, maxResults);
+    if (this.isConversationInaccessible(conversationId)) {
+      return { events: [] };
+    }
+    let pages: RawChatEventsPage[];
+    try {
+      pages = await this.loadPages(conversationId, watermarkId, maxResults);
+    } catch (error) {
+      if (this.noteInaccessible(conversationId, error)) {
+        throw new ChatConversationInaccessibleError(conversationId, error);
+      }
+      throw error;
+    }
     const newestId = newestRawId(pages[0]);
     const newer = rawEventsAfterWatermark(pages, watermarkId);
     const onlyEncoded = new Set<string>();
@@ -1522,12 +1573,18 @@ export class ChatService {
   }
 
   private async ensureMemberKeys(conversationId: string): Promise<boolean> {
+    if (this.isConversationInaccessible(conversationId)) {
+      throw new ChatConversationInaccessibleError(conversationId);
+    }
     let ids = this.membersByConversation.get(conversationId);
     if (!ids) {
       try {
         ids = await this.http.getMemberIds(conversationId);
       } catch (error) {
         if (rateLimitWaitMs(error) !== undefined) throw error;
+        if (this.noteInaccessible(conversationId, error)) {
+          throw new ChatConversationInaccessibleError(conversationId, error);
+        }
         log.warn(`Could not list members of ${conversationId} before decrypt`, error);
         return false;
       }
@@ -2403,3 +2460,8 @@ function rateLimitWaitMs(error: unknown): number | undefined {
 }
 
 export type { RemotePublicKey };
+export {
+  CHAT_INACCESSIBLE_BACKOFF_MS,
+  ChatConversationInaccessibleError,
+  isConversationInaccessibleError,
+} from "./inaccessible.js";
