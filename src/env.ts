@@ -41,6 +41,12 @@ function optional(name: string): string | undefined {
   return value ? value : undefined;
 }
 
+/** Absolute path. Unset stays unset so the caller can use its own default. */
+function optionalPath(name: string): string | undefined {
+  const value = optional(name);
+  return value === undefined ? undefined : path.resolve(value);
+}
+
 function optionalBool(name: string): boolean | undefined {
   const value = optional(name);
   if (!value) return undefined;
@@ -423,6 +429,31 @@ export interface Env {
    */
   miladyAutoCooldownSec?: number;
   /**
+   * When false, a chat message that contains "momo" as its own word does not reply.
+   * Unset means on.
+   */
+  momoAutoEnabled?: boolean;
+  /**
+   * Seconds before the same chat can auto-reply to "momo" again.
+   * Unset means 60. `0` replies on every matching message.
+   */
+  momoAutoCooldownSec?: number;
+  /**
+   * Folder of momo pictures. Unset uses the bundled `assets/momo` directory.
+   * Listed again each time a picture is sent.
+   */
+  momoImagesDir?: string;
+  /**
+   * When false, yeag mirror is off. Unset means on.
+   * Yeag mirror posts the plain text "yeag" when a message contains that word.
+   */
+  yeagMirrorEnabled?: boolean;
+  /**
+   * Seconds before the same chat can yeag-mirror again.
+   * Unset means 10. `0` mirrors every matching message.
+   */
+  yeagMirrorCooldownSec?: number;
+  /**
    * Still parsed (`imagine` or `search`) so an existing `.env` does not fail
    * startup. Adult commands ignore it. They use the saved imagine-public bank,
    * then search, and do not call Imagine.
@@ -563,6 +594,11 @@ export function loadEnv(requireOwner = true): Env {
     miladyExtraUrls: optionalMiladyExtraUrls("MILADY_EXTRA_URLS"),
     miladyAutoEnabled: optionalBool("MILADY_AUTO_ENABLED"),
     miladyAutoCooldownSec: optionalNonNegativeInt("MILADY_AUTO_COOLDOWN_SEC"),
+    momoAutoEnabled: optionalBool("MOMO_AUTO_ENABLED"),
+    momoAutoCooldownSec: optionalNonNegativeInt("MOMO_AUTO_COOLDOWN_SEC"),
+    momoImagesDir: optionalPath("MOMO_IMAGES_DIR"),
+    yeagMirrorEnabled: optionalBool("YEAG_MIRROR_ENABLED"),
+    yeagMirrorCooldownSec: optionalNonNegativeInt("YEAG_MIRROR_COOLDOWN_SEC"),
     boobsImageProvider: optionalAdultImageProvider("BOOBS_IMAGE_PROVIDER"),
     boobsImagineModel: optionalImagineModel("BOOBS_IMAGINE_MODEL"),
     boobsImagineAspectRatio: optionalImagineAspectRatio("BOOBS_IMAGINE_ASPECT_RATIO"),
