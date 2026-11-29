@@ -52,8 +52,10 @@ export async function attachDecryptWorker(
   return new OffThreadCipher(inner, host);
 }
 
-class DecryptWorkerHost {
+export class DecryptWorkerHost {
   private nextId = 1;
+  /** Set once the worker errors or exits. Later requests reject with this. */
+  private dead: Error | undefined;
   private readonly pending = new Map<
     number,
     { resolve: (value: unknown) => void; reject: (error: Error) => void }
@@ -70,19 +72,21 @@ class DecryptWorkerHost {
       else pending.reject(new Error(message.error));
     });
     worker.on("error", (error) => {
-      for (const pending of this.pending.values()) pending.reject(error);
-      this.pending.clear();
+      this.fail(error);
     });
     worker.on("exit", (code) => {
-      if (code === 0) return;
-      const error = new Error(`Decrypt worker exited (${code})`);
-      for (const pending of this.pending.values()) pending.reject(error);
-      this.pending.clear();
+      this.fail(
+        new Error(code === 0 ? "Decrypt worker exited" : `Decrypt worker exited (${code})`),
+      );
     });
   }
 
   request(op: string, fields: Record<string, unknown>): Promise<unknown> {
-    const run = this.tail.then(() => this.send(op, fields));
+    if (this.dead) return Promise.reject(this.dead);
+    const run = this.tail.then(() => {
+      if (this.dead) return Promise.reject(this.dead);
+      return this.send(op, fields);
+    });
     this.tail = run.then(
       () => undefined,
       () => undefined,
@@ -91,19 +95,39 @@ class DecryptWorkerHost {
   }
 
   private send(op: string, fields: Record<string, unknown>): Promise<unknown> {
+    if (this.dead) return Promise.reject(this.dead);
     const id = this.nextId;
     this.nextId += 1;
     return new Promise((resolve, reject) => {
+      if (this.dead) {
+        reject(this.dead);
+        return;
+      }
       this.pending.set(id, { resolve, reject });
-      this.worker.postMessage({ id, op, ...fields });
+      try {
+        this.worker.postMessage({ id, op, ...fields });
+      } catch (error) {
+        this.pending.delete(id);
+        const wrapped = error instanceof Error ? error : new Error(String(error));
+        this.fail(wrapped);
+        reject(this.dead ?? wrapped);
+      }
     });
   }
 
+  private fail(error: Error): void {
+    if (!this.dead) this.dead = error;
+    for (const pending of this.pending.values()) pending.reject(this.dead);
+    this.pending.clear();
+  }
+
   async stop(): Promise<void> {
-    try {
-      await this.request("shutdown", {});
-    } catch {
-      // The worker is already gone.
+    if (!this.dead) {
+      try {
+        await this.request("shutdown", {});
+      } catch {
+        // The worker is already gone.
+      }
     }
     await this.worker.terminate();
   }

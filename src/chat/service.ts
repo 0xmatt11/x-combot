@@ -1360,6 +1360,12 @@ export class ChatService {
     if (signatureSenders.length > 0) {
       const retry = await this.refreshSignatureKeys(signatureSenders, generationAtEntry);
       if (retry) {
+        // Off-thread binding is queued by the refresh. Wait for it so this
+        // retry uses the new keys, and so the worker has that full list.
+        await this.keysReady;
+        for (const senderId of signatureSenders) {
+          fingerprints.set(senderId, signingKeyFingerprint(this.signingByUser.get(senderId)));
+        }
         const retrySigning = this.signingKeysFor(conversationId, senderIds);
         const retried = await this.cipher.decryptEvents(
           live,

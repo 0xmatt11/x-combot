@@ -1,15 +1,16 @@
 import { generateKeyPairSync } from "node:crypto";
+import { Worker } from "node:worker_threads";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
-  ChatCipher,
   DecryptEventsResult,
   LoadedChatIdentity,
+  RuntimeChatCipher,
   SigningKeyEntry,
 } from "../src/chat/cipher.js";
-import { attachDecryptWorker } from "../src/chat/decrypt-worker.js";
+import { attachDecryptWorker, DecryptWorkerHost } from "../src/chat/decrypt-worker.js";
 import {
   blobsNeedingFullKeys,
   decryptErrorNeedsFullKeyList,
@@ -62,12 +63,12 @@ function user(id: string): CachedRemoteUser {
   };
 }
 
-class RecordingCipher implements ChatCipher {
+class RecordingCipher implements RuntimeChatCipher {
   readonly calls: string[][] = [];
   error: string | undefined;
 
-  setSigningKeys(): void {}
-  verifyKeyBinding(): boolean {
+  setSigningKeys(_keys?: SigningKeyEntry[]): void | Promise<void> {}
+  verifyKeyBinding(): boolean | Promise<boolean> {
     return true;
   }
   matchesRegisteredKey(): boolean {
@@ -76,7 +77,7 @@ class RecordingCipher implements ChatCipher {
   loadedIdentity(): LoadedChatIdentity | undefined {
     return undefined;
   }
-  decryptEvents(eventsB64: string[], signingKeys?: SigningKeyEntry[]): DecryptEventsResult {
+  decryptEvents(eventsB64: string[], signingKeys?: SigningKeyEntry[]): DecryptEventsResult | Promise<DecryptEventsResult> {
     this.calls.push((signingKeys ?? []).map((key) => key.userId));
     if (this.error) {
       const errors: Record<string, string> = {};
@@ -129,6 +130,40 @@ class RecordingCipher implements ChatCipher {
   }
 }
 
+class OffThreadRecordingCipher extends RecordingCipher {
+  readonly decryptOffThread = true;
+  readonly versions: string[][] = [];
+
+  override setSigningKeys(keys: SigningKeyEntry[]): Promise<void> {
+    return Promise.resolve().then(() => {
+      this.versions.push(keys.map((key) => `${key.userId}:${key.publicKeyVersion}`));
+    });
+  }
+
+  override verifyKeyBinding(): Promise<boolean> {
+    return Promise.resolve(true);
+  }
+
+  override decryptEvents(eventsB64: string[], signingKeys?: SigningKeyEntry[]): DecryptEventsResult {
+    const versions = (signingKeys ?? []).map((key) => key.publicKeyVersion);
+    this.calls.push((signingKeys ?? []).map((key) => key.userId));
+    if (!versions.includes("fresh")) {
+      const errors: Record<string, string> = {};
+      eventsB64.forEach((_blob, index) => {
+        errors[String(index)] = ECDSA;
+      });
+      return { messages: [], errors };
+    }
+    return {
+      messages: eventsB64.map((blob) => ({
+        event: { type: "message", id: "plain", senderId: "member-a", content: { text: "hi" } },
+        originalB64: blob,
+      })),
+      errors: {},
+    };
+  }
+}
+
 class Http implements ChatHttp {
   readonly keyGets: string[] = [];
   memberIds = ["member-a", "member-b"];
@@ -159,7 +194,7 @@ class Http implements ChatHttp {
   }
 }
 
-function service(cipher: RecordingCipher, http: Http, now = Date.now()) {
+function service(cipher: RuntimeChatCipher & { calls: string[][] }, http: Http, now = Date.now()) {
   const dir = mkdtempSync(path.join(tmpdir(), "decrypt-offthread-"));
   dirs.push(dir);
   const cache = path.join(dir, "chat-remote-keys.json");
@@ -277,7 +312,47 @@ describe("full key list fallback", () => {
   });
 });
 
+describe("refreshed keys on the worker path", () => {
+  it("waits for the new binding before the signature retry", async () => {
+    const cipher = new OffThreadRecordingCipher();
+    const http = new Http();
+    http.page = {
+      data: [
+        {
+          id: "100",
+          sender_id: "member-a",
+          sequence_id: "100",
+          encoded_event: "blob-a",
+          created_at: "2026-11-29T00:00:00.000Z",
+          conversation_id: GROUP,
+        },
+      ],
+    };
+    const chat = service(cipher, http);
+    const fresh = user("member-a");
+    fresh.keys[0]!.publicKeyVersion = "fresh";
+    http.keys.set("member-a", fresh.keys);
+    const pulled = await chat.pullNew(GROUP, "1", 50);
+    expect(pulled.events[0]?.text).toBe("hi");
+    const retry = cipher.calls.at(-1) ?? [];
+    expect(retry).toContain("member-a");
+    expect(cipher.versions.some((row) => row.some((mark) => mark.endsWith(":fresh")))).toBe(true);
+  });
+});
+
 describe("decrypt worker", () => {
+  it("rejects later calls immediately after the worker exits", async () => {
+    const worker = new Worker(
+      `const { parentPort } = require("node:worker_threads");
+       parentPort.on("message", () => process.exit(1));`,
+      { eval: true },
+    );
+    const host = new DecryptWorkerHost(worker);
+    await expect(rejectsSoon(host.request("decryptEvents", {}))).rejects.toThrow(/exited/);
+    await expect(rejectsSoon(host.request("decryptEvents", {}))).rejects.toThrow(/exited/);
+    await rejectsSoon(host.stop());
+  });
+
   it("does not block the main thread for a decrypt with 1,500 keys", async () => {
     const identity = await generateIdentity("bot-bench");
     const opened = wrapCipher(identity.chat, {
@@ -308,6 +383,22 @@ describe("decrypt worker", () => {
     }
   }, 120_000);
 });
+
+function rejectsSoon<T>(promise: Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("decrypt worker request hung")), 1_000);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
 
 function entry(userId: string, version: string): SigningKeyEntry {
   return {
