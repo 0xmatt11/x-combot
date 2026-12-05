@@ -70,6 +70,8 @@ help: |
   !cheese — a few kitten photos and cheese photos. Extra words are ignored. Does not open grok.com/imagine
   !meow [n] — n cute kitten photos in one message (max 100). Bare !meow posts one. Image only
   !milady [n] — n Milady memes in one message from the memedepot bank (max 100). Bare !milady posts one. Image only. Saying milady in any case (Milady, MILADY, miladys) posts one too, the same as bare !milady. A message that is already !milady is not posted twice. MILADY_AUTO_ENABLED=false turns the automatic post off. MILADY_AUTO_COOLDOWN_SEC is the per-chat wait in seconds (default 60, 0 disables it)
+  Momo — saying momo as its own word (Momo, MOMO, @momo) replies "Did somebody mention momo?" and one picture from assets/momo. MOMO_AUTO_ENABLED=false turns that off. MOMO_AUTO_COOLDOWN_SEC is the per-chat wait in seconds (default 60, 0 disables it). MOMO_IMAGES_DIR overrides the picture folder
+  Yeag mirror — saying yeag as its own word (YEAG, Yeag, yEaG) posts the text yeag. The bot's own yeag does not mirror again. YEAG_MIRROR_ENABLED=false turns yeag mirror off. YEAG_MIRROR_COOLDOWN_SEC is the per-chat wait in seconds (default 10, 0 disables it)
   !fathom — one random Fathom Lines. Image only
 
   Games:
