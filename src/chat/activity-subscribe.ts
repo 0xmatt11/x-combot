@@ -1,6 +1,10 @@
 import { log } from "../log.js";
 import type { ApiError } from "../x/live-client.js";
-import { chatReceivedSubscriptionBody, hasChatReceivedSubscription } from "./activity.js";
+import {
+  chatReceivedSubscriptionBody,
+  chatReceivedSubscriptionUsable,
+  hasChatReceivedSubscription,
+} from "./activity.js";
 
 export interface ActivitySubscriptionClient {
   /** App-only bearer. List is forbidden with the user access token (403). */
@@ -39,9 +43,14 @@ export async function ensureChatActivitySubscription(
 ): Promise<void> {
   const bearer = requireActivityAppBearer(appBearer, "list");
   const existing = await client.listActivitySubscriptions(bearer);
-  if (hasChatReceivedSubscription(existing, userId)) {
+  if (chatReceivedSubscriptionUsable(existing, userId)) {
     log.info(`Activity subscription chat.received already exists for ${userId}`);
     return;
+  }
+  if (hasChatReceivedSubscription(existing, userId)) {
+    log.warn(
+      `Activity subscription chat.received for ${userId} is missing, expired, or expiring soon. Creating it again.`,
+    );
   }
 
   try {

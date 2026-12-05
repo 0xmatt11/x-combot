@@ -6,7 +6,7 @@ welcome:
   text: |
     Welcome @{username}!
     I'm Milady bot — I help run this chat.
-    I can show !rules, answer with !ask, summarize with !summarize, generate images and videos (!imagine / !video), speak a line (!voice), post fun photos when those commands are enabled, roast with !troll, and track XP (!xp / !top). Type !help for the full list.
+    I can show !rules, answer with !ask, summarize with !summarize, generate images and videos (!imagine / !video), speak a line (!voice), post fun photos when those commands are enabled, roast with !troll, and track XP (!xp / !top). Type !help.
 
 # Posted when someone leaves or is removed. X reports both as the same event
 # (classic ParticipantsLeave, Chat groupChange membersRemoved — WASM nests
@@ -22,8 +22,23 @@ rules: |
   2. No spam, floods, or unsolicited promo.
   3. Follow X's rules: https://help.x.com/rules-and-policies
 
+# Bare !help. `help` below is the full list (!help all / !commands).
+help_short: |
+  !ask — ask the bot
+  !rules — group rules
+  !summarize — recap this chat
+  !imagine — make an image
+  !video — short video
+  !voice — speak a line
+  !troll @user — roast someone
+  !xp / !top — level and leaderboard
+  !games — game list
+  !milady / !meow — a meme or a kitten
+  !help all — every command (!commands)
+  More questions: https://github.com/0xmatt11/x-combot
+
 help: |
-  Commands. / works like !. Your command deletes after 15 minutes; the reply stays. A muted member's new command is deleted right away and is not run. A mute with no duration lasts 6 hours. Older messages stay. Admin commands: !admin.
+  Commands. / works like !. Your command deletes after 15 minutes; the reply stays. A muted member's new messages are deleted right away, even when they cannot be decrypted, and commands are not run. A mute with no duration lasts 6 hours. Older messages stay. Admin commands: !admin.
 
   Fun
   !troll @user — add them to this chat's troll list. More than one can be on it. !troll all roasts anyone who talks here. !troll shows troll-all and who is enabled. !untroll @user removes them. !untroll all clears the list and troll-all (!untroll clear). A reply to the bot, @bot, or a !request answer is not roasted
@@ -82,11 +97,11 @@ admin_help: |
   !warns @user — warning count
   !unwarn @user — remove one
   !kick @user [reason] — warn and mute. No real kick
-  !mute @user [minutes] — soft-mute for 6 hours when no minutes are given. New messages and commands are deleted as they arrive, including when the text cannot be decrypted. Admins are not deleted. Messages already in the chat stay
+  !mute @user [minutes] — soft-mute for 6 hours when no minutes are given. New text, media, replies, reactions, and edits are deleted as they arrive, including when the text cannot be decrypted. Admins are not deleted. Messages already in the chat stay
   !unmute @user — clear a mute
   !audit [n] — recent moderation actions in this group (!auditlog). Default 10, max 30
   !del [id] — delete a message when the API allows
-  !purge <n> — delete the last n messages, starting at the most recent and walking backward (not oldest-first). n is any positive integer (hard cap 100), not a fixed size. The command is not counted. Classic DMs: this account's events only. Chat: own messages, or others' when this account is a group admin
+  !purge <n> — delete the last n live messages, newest first (not oldest-first). n is any positive integer (hard cap 100), not a fixed size. Already-deleted messages are skipped. The !purge line is deleted too and is not counted. Classic DMs: this account's events only. Chat: any message when this account is a group admin
 
   Notes and settings
   !note [key] [text] — save or list notes

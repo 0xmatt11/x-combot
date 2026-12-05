@@ -1522,9 +1522,13 @@ describe("public_keys fetch summary", () => {
     now += 60_000;
     await chat.pullNew(GROUP, "evt-old", 10);
     expect(http.keyGets).toEqual([GROK]);
+    const decrypts = cipher.calls.length;
     now += 15 * 60 * 1000;
     await chat.pullNew(GROUP, "evt-old", 10);
-    expect(http.keyGets).toEqual([GROK, GROK]);
+    // Remembered after the refresh settled. The delay elapsing does not
+    // fetch or decrypt that ciphertext again until the sender's keys change.
+    expect(http.keyGets).toEqual([GROK]);
+    expect(cipher.calls.length).toBe(decrypts);
   });
 
   it("deletes a muted non-admin from the envelope sequence when decrypt still fails", async () => {
@@ -1569,6 +1573,37 @@ describe("public_keys fetch summary", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("returns a muted placeholder on the first decrypt failure even when key refresh throws", async () => {
+    const file = cachePath();
+    seedGrokKey(file, "1");
+    const http = new FakeHttp();
+    http.memberIds = [GROK];
+    let gets = 0;
+    http.getUserPublicKeys = async () => {
+      gets += 1;
+      if (gets > 1) {
+        throw Object.assign(new Error("rate limited"), { status: 429, retryAfterMs: 1000 });
+      }
+      return [aliceKey({ userId: GROK, publicKeyVersion: "still-old" })];
+    };
+    http.pages.push(grokPage());
+    const cipher = new EcdsaCipher();
+    cipher.acceptFreshKey = false;
+    const store = new Store(":memory:");
+    store.authorizeChat(GROUP);
+    store.mute(GROUP, GROK, Date.now() + 60_000, "manual");
+    const pulled = await service(http, cipher, file, undefined, store).pullNew(GROUP, "evt-old", 10);
+    expect(pulled.events).toHaveLength(1);
+    expect(pulled.events[0]).toMatchObject({
+      id: "evt-grok",
+      senderId: GROK,
+      text: "",
+      sequenceId: "seq-99",
+    });
+    expect(pulled.watermarkId).toBe("evt-grok");
+    expect(store.lookupChatMessage("evt-grok")?.sequenceId).toBe("seq-99");
   });
 
   it("does not delete a non-muted sender or a muted admin when decrypt fails", async () => {

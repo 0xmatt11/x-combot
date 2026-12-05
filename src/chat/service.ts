@@ -11,6 +11,7 @@ import {
   CHAT_INACCESSIBLE_BACKOFF_MS,
   ChatConversationInaccessibleError,
   isConversationInaccessibleError,
+  isNotAMemberError,
 } from "./inaccessible.js";
 import type { Store } from "../store.js";
 import {
@@ -18,6 +19,7 @@ import {
   deleteErrorStatus,
   deleteRetryAfterMs,
   emptyDeleteBatch,
+  formatDeleteOkLog,
   isDeletePermissionError,
 } from "./delete-batch.js";
 import type {
@@ -47,6 +49,7 @@ import {
   CHAT_MEDIA_TYPE_AUDIO,
   CHAT_MEDIA_TYPE_VIDEO,
   type ChatCipher,
+  type RuntimeChatCipher,
   type ChatMediaAttachment,
   type ConversationKeySet,
   type DecryptEventsResult,
@@ -69,7 +72,9 @@ import {
   type CachedRemoteUser,
   type MissingKeyFetchRecord,
 } from "./remote-key-cache.js";
-import { boundSigningEntries } from "./signing-keys.js";
+import { boundSigningEntries, boundSigningEntriesAsync } from "./signing-keys.js";
+import { DecryptNegativeCache, negativeDecryptKeys } from "./decrypt-negative.js";
+import { selectSigningKeys, signingKeyFingerprint } from "./signing-subset.js";
 import {
   addConversationKeysBody,
   deleteMessagesBody,
@@ -146,6 +151,8 @@ export interface ChatServiceOptions {
    */
   remoteKeyCachePath?: string;
   now?: () => number;
+  /** Test hook. Production waits with setTimeout. */
+  sleep?: (ms: number) => Promise<void>;
   remoteKeyTtlMs?: number;
   emptyRemoteKeyTtlMs?: number;
   decryptRefreshMinMs?: number;
@@ -187,6 +194,15 @@ export interface ChatPull {
 
 export class ChatService {
   private readonly signingByUser = new Map<string, SigningKeyEntry[]>();
+  /**
+   * Member signing keys for one conversation. Invalidated when any user's
+   * keys change. Page senders are appended per call and are not cached.
+   */
+  private readonly memberKeyCache = new Map<string, { stamp: string; keys: SigningKeyEntry[] }>();
+  /** Verification failures skipped until that sender's signing keys change. */
+  private readonly negativeDecrypt = new DecryptNegativeCache();
+  /** Worker-side key binding. Decrypt waits so it sees the keys just stored. */
+  private keysReady: Promise<void> = Promise.resolve();
   private readonly remoteByUser = new Map<string, RemotePublicKey[]>();
   /** When each user's public_keys list was last fetched successfully. */
   private readonly remoteFetchedAt = new Map<string, number>();
@@ -266,6 +282,7 @@ export class ChatService {
   private readonly publicKeySummaryIntervalMs: number;
   private readonly remoteKeyCachePath?: string;
   private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
   private readonly remoteKeyTtlMs: number;
   private readonly emptyRemoteKeyTtlMs: number;
   private readonly decryptRefreshMinMs: number;
@@ -340,12 +357,13 @@ export class ChatService {
 
   constructor(
     private readonly http: ChatHttp,
-    private readonly cipher: ChatCipher,
+    private readonly cipher: RuntimeChatCipher,
     private readonly store: Store,
     options?: ChatServiceOptions,
   ) {
     this.remoteKeyCachePath = options?.remoteKeyCachePath;
     this.now = options?.now ?? Date.now;
+    this.sleep = options?.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.remoteKeyTtlMs = options?.remoteKeyTtlMs ?? REMOTE_PUBLIC_KEY_TTL_MS;
     this.emptyRemoteKeyTtlMs = options?.emptyRemoteKeyTtlMs ?? EMPTY_REMOTE_PUBLIC_KEY_TTL_MS;
     this.decryptRefreshMinMs = options?.decryptRefreshMinMs ?? DECRYPT_KEY_REFRESH_MIN_MS;
@@ -729,7 +747,7 @@ export class ChatService {
         const dmEventId = sent.messageId || payload.messageId;
         const sequenceId =
           sent.sequenceId?.trim() ||
-          this.sequenceIdFromEncodedEvent(conversationId, sent.encodedMessageEvent);
+          (await this.sequenceIdFromEncodedEvent(conversationId, sent.encodedMessageEvent));
         if (sequenceId) {
           this.store.rememberChatMessage(dmEventId, conversationId, sequenceId);
         }
@@ -950,15 +968,16 @@ export class ChatService {
    * `encoded_message_event` and does not include `sequence_id`. Decrypt
    * yields a sequence only when that blob actually carries one.
    */
-  private sequenceIdFromEncodedEvent(
+  private async sequenceIdFromEncodedEvent(
     conversationId: string,
     encoded: string | undefined,
-  ): string | undefined {
+  ): Promise<string | undefined> {
     const blob = encoded?.trim();
     if (!blob) return undefined;
     try {
-      const signingKeys = this.currentSigningKeys();
-      const decrypted = this.cipher.decryptEvents(
+      await this.keysReady;
+      const signingKeys = this.signingKeysFor(conversationId, []);
+      const decrypted = await this.cipher.decryptEvents(
         [blob],
         signingKeys.length > 0 ? signingKeys : undefined,
         this.conversationKeySet(conversationId),
@@ -975,7 +994,7 @@ export class ChatService {
     conversationId: string,
     targets: readonly { eventId: string; sequenceId: string; rawSequenceId?: string }[],
     result: DeleteBatchResult,
-    options?: { allowRawRetry?: boolean },
+    options?: { allowRawRetry?: boolean; attempt?: number },
   ): Promise<"ok" | "stop"> {
     if (targets.length === 0) return "ok";
     const blockedFor = this.deleteBlockedUntil - this.now();
@@ -1008,6 +1027,13 @@ export class ChatService {
         const raw = target.rawSequenceId?.trim();
         if (raw && this.muteDeleteIds.has(raw)) this.muteDeletedIds.add(raw);
       }
+      log.info(
+        formatDeleteOkLog(
+          "Chat delete ok",
+          conversationId,
+          targets.map((target) => target.sequenceId),
+        ),
+      );
       return "ok";
     } catch (error) {
       const wait = deleteRetryAfterMs(error);
@@ -1021,6 +1047,18 @@ export class ChatService {
       }
       const status = deleteErrorStatus(error);
       const message = error instanceof Error ? error.message : String(error);
+      const attempt = options?.attempt ?? 1;
+      if (status !== undefined && status >= 500 && status < 600 && attempt < 3) {
+        const delay = 200 * 2 ** (attempt - 1);
+        log.warn(
+          `Chat delete HTTP ${status} in ${conversationId}; retry ${attempt} after ${delay}ms (${targets.length} id(s))`,
+        );
+        await this.sleep(delay);
+        return this.deleteChunk(conversationId, targets, result, {
+          ...options,
+          attempt: attempt + 1,
+        });
+      }
       if (status === 400) {
         // Sequence ids and the action only. Never the signature, token, or key.
         log.warn(
@@ -1029,8 +1067,11 @@ export class ChatService {
       }
       const sole = targets.length === 1 ? targets[0] : undefined;
       const raw = sole?.rawSequenceId?.trim();
+      // "not a member" is the same 400 whether the id is already gone or the
+      // bot left the group. Retrying the events-list id does not fix either.
       if (
         status === 400 &&
+        !isNotAMemberError(message) &&
         options?.allowRawRetry !== false &&
         sole &&
         raw &&
@@ -1298,30 +1339,87 @@ export class ChatService {
 
     const empty: DecryptBatch = { events: [], errors: {}, errorsByBlob: new Map(), raws };
     if (encoded.length === 0) return empty;
-    const signingKeys = this.currentSigningKeys();
-    const prior = this.conversationKeySet(conversationId);
-    let result = this.cipher.decryptEvents(
-      encoded,
-      signingKeys.length > 0 ? signingKeys : undefined,
-      prior,
-    );
-    this.rememberConversationKeys(conversationId, result.conversationKeys);
-    let errorsByBlob = errorsByEncodedBlob(encoded, result.errors);
-    const signatureSenders = sendersWithDecryptError(raws, errorsByBlob, decryptErrorNeedsSignatureRefresh);
-    if (signatureSenders.length > 0) {
-      const retry = await this.refreshSignatureKeys(signatureSenders, generationAtEntry);
-      if (retry) {
-        const retrySigning = this.currentSigningKeys();
-        const retried = this.cipher.decryptEvents(
-          encoded,
-          retrySigning.length > 0 ? retrySigning : undefined,
-          this.conversationKeySet(conversationId),
+    await this.keysReady;
+    const fingerprints = new Map<string, string>();
+    for (const senderId of senderIds) {
+      fingerprints.set(senderId, signingKeyFingerprint(this.signingByUser.get(senderId)));
+    }
+    const keyBlobs = new Set(freshKeys);
+    const rawByBlob = new Map<string, RawChatEvent>();
+    for (const raw of raws) {
+      if (raw.encoded_event && !rawByBlob.has(raw.encoded_event)) rawByBlob.set(raw.encoded_event, raw);
+    }
+    const skipped = new Map<string, string>();
+    const live: string[] = [];
+    for (const blob of encoded) {
+      if (keyBlobs.has(blob)) {
+        live.push(blob);
+        continue;
+      }
+      const raw = rawByBlob.get(blob);
+      const senderId = raw?.sender_id?.trim();
+      const fingerprint = senderId ? fingerprints.get(senderId) : undefined;
+      if (raw && senderId && fingerprint) {
+        const hit = this.negativeDecrypt.lookup(
+          negativeDecryptKeys({ encoded: blob, sequenceId: raw.sequence_id, eventId: raw.id }),
+          senderId,
+          fingerprint,
         );
-        this.rememberConversationKeys(conversationId, retried.conversationKeys);
-        result = mergeDecryptResults(encoded, result, retried);
-        errorsByBlob = errorsByEncodedBlob(encoded, result.errors);
+        if (hit) {
+          skipped.set(blob, hit.error);
+          continue;
+        }
+      }
+      live.push(blob);
+    }
+    const signingKeys = this.signingKeysFor(conversationId, senderIds);
+    const prior = this.conversationKeySet(conversationId);
+    let result: DecryptEventsResult =
+      live.length === 0
+        ? { messages: [], errors: {}, conversationKeys: prior }
+        : await this.cipher.decryptEvents(
+            live,
+            signingKeys.length > 0 ? signingKeys : undefined,
+            prior,
+          );
+    this.rememberConversationKeys(conversationId, result.conversationKeys);
+    let errorsByBlob = errorsByEncodedBlob(live, result.errors);
+    const signatureSenders = sendersWithDecryptError(raws, errorsByBlob, decryptErrorNeedsSignatureRefresh);
+    // A muted member is deleted from the envelope sequence even when this
+    // refresh throws. The first decrypt failure is enough; mute does not wait
+    // for a later poll after the mute has expired.
+    let refreshError: unknown;
+    if (signatureSenders.length > 0) {
+      try {
+        const retry = await this.refreshSignatureKeys(signatureSenders, generationAtEntry);
+        if (retry) {
+          // Off-thread binding is queued by the refresh. Wait for it so this
+          // retry uses the new keys, and so the worker has that full list.
+          await this.keysReady;
+          for (const senderId of signatureSenders) {
+            fingerprints.set(senderId, signingKeyFingerprint(this.signingByUser.get(senderId)));
+          }
+          const retrySigning = this.signingKeysFor(conversationId, senderIds);
+          const retried = await this.cipher.decryptEvents(
+            live,
+            retrySigning.length > 0 ? retrySigning : undefined,
+            this.conversationKeySet(conversationId),
+          );
+          this.rememberConversationKeys(conversationId, retried.conversationKeys);
+          result = mergeDecryptResults(live, result, retried);
+          errorsByBlob = errorsByEncodedBlob(live, result.errors);
+        }
+      } catch (error) {
+        refreshError = error;
+        log.warn(
+          `Chat signing-key refresh failed in ${conversationId}; muted messages still use the envelope sequence id`,
+          error,
+        );
       }
     }
+    for (const [blob, error] of skipped) errorsByBlob.set(blob, error);
+    result = { ...result, errors: errorsIndexedByEncoded(encoded, errorsByBlob) };
+    this.noteNegativeFailures(raws, errorsByBlob, fingerprints);
     if (legacyDecryptErrorsNeedKeyRefresh(result.errors)) {
       this.noteDecryptKeyFailure(conversationId, senderIds);
     }
@@ -1395,6 +1493,7 @@ export class ChatService {
       );
       events.push(placeholder);
     }
+    if (refreshError && events.length === 0) throw refreshError;
     return { events, errors: result.errors, errorsByBlob, raws };
   }
 
@@ -1929,15 +2028,44 @@ export class ChatService {
     this.forceRefreshAfter.delete(userId);
     if (wasForced) this.decryptRefreshedAt.set(userId, fetchedAt);
     else this.decryptRefreshedAt.delete(userId);
+    this.negativeDecrypt.dropSender(userId);
+    this.memberKeyCache.clear();
+    if (this.cipher.decryptOffThread) {
+      this.persistRemoteKeyCache();
+      this.enqueueBind(async () => {
+        this.signingByUser.set(userId, await this.bindRemoteKeysAsync(userId, keys));
+        await this.publishSigningKeys();
+        this.persistRemoteKeyCache();
+      });
+      return;
+    }
     this.signingByUser.set(userId, this.bindRemoteKeys(userId, keys));
     this.cipher.setSigningKeys(this.currentSigningKeys());
     this.persistRemoteKeyCache();
   }
 
   private bindRemoteKeys(userId: string, keys: RemotePublicKey[]): SigningKeyEntry[] {
-    const { entries, unboundVersions } = boundSigningEntries(keys, (identity, signing, signature) =>
-      this.cipher.verifyKeyBinding(identity, signing, signature),
+    const { entries, unboundVersions } = boundSigningEntries(keys, (identity, signing, signature) => {
+      const verified = this.cipher.verifyKeyBinding(identity, signing, signature);
+      if (typeof verified !== "boolean") {
+        throw new Error("verifyKeyBinding is async; bind off the worker path.");
+      }
+      return verified;
+    });
+    this.warnUnboundKeys(userId, unboundVersions);
+    return entries;
+  }
+
+  private async bindRemoteKeysAsync(userId: string, keys: RemotePublicKey[]): Promise<SigningKeyEntry[]> {
+    const { entries, unboundVersions } = await boundSigningEntriesAsync(
+      keys,
+      async (identity, signing, signature) => Boolean(await this.cipher.verifyKeyBinding(identity, signing, signature)),
     );
+    this.warnUnboundKeys(userId, unboundVersions);
+    return entries;
+  }
+
+  private warnUnboundKeys(userId: string, unboundVersions: readonly string[]): void {
     for (const version of unboundVersions) {
       const mark = `${userId}:${version}`;
       if (this.bindingWarned.has(mark)) continue;
@@ -1946,7 +2074,6 @@ export class ChatService {
         `Chat public key version ${version} for user ${userId} failed identity-binding verification. The SDK will not use it for KeyChange signatures until the identity key encoding matches the signature (SPKI bytes, standard base64).`,
       );
     }
-    return entries;
   }
 
   /**
@@ -2035,7 +2162,10 @@ export class ChatService {
       this.remoteFetchedAt.set(userId, user.fetchedAt);
       // Prefer entries derived from the stored public keys. The persisted
       // signing list covers a file that has signatures but no re-bindable keys.
-      const entries = user.keys.length > 0 ? this.bindRemoteKeys(userId, user.keys) : user.signing;
+      const entries =
+        user.keys.length > 0 && !this.cipher.decryptOffThread
+          ? this.bindRemoteKeys(userId, user.keys)
+          : user.signing;
       this.signingByUser.set(userId, entries);
     }
     for (const [conversationId, saved] of loaded.conversations) {
@@ -2058,7 +2188,11 @@ export class ChatService {
       }
       if (kept.size > 0) this.missingKeyFetches.set(conversationId, kept);
     }
-    if (this.signingByUser.size > 0) this.cipher.setSigningKeys(this.currentSigningKeys());
+    if (this.cipher.decryptOffThread) {
+      this.enqueueBind(() => this.rebindHydratedKeys());
+    } else if (this.signingByUser.size > 0) {
+      this.cipher.setSigningKeys(this.currentSigningKeys());
+    }
     this.seedLastPublicKeySuccess(loaded.users.values());
     this.logPublicKeyCacheStartup(loaded.users.size);
     if (!loaded.invalid && (loaded.users.size > 0 || loaded.conversations.size > 0 || fetchRecords > 0)) {
@@ -2105,6 +2239,75 @@ export class ChatService {
     const flat: SigningKeyEntry[] = [];
     for (const entries of this.signingByUser.values()) flat.push(...entries);
     return flat;
+  }
+
+  /**
+   * Keys for this page: cached member keys for the conversation, plus any
+   * sender who is not a member. The worker holds the full cache and uses it
+   * only after a no-matching-key or verification error.
+   */
+  private signingKeysFor(conversationId: string, senderIds: Iterable<string>): SigningKeyEntry[] {
+    const members = this.membersByConversation.get(conversationId) ?? [];
+    const memberKeys = this.cachedMemberKeys(conversationId, members);
+    const have = new Set(members);
+    const extraIds: string[] = [];
+    for (const senderId of senderIds) {
+      if (!senderId || have.has(senderId)) continue;
+      have.add(senderId);
+      extraIds.push(senderId);
+    }
+    if (extraIds.length === 0) return memberKeys;
+    return [...memberKeys, ...selectSigningKeys(this.signingByUser, extraIds)];
+  }
+
+  private cachedMemberKeys(conversationId: string, members: readonly string[]): SigningKeyEntry[] {
+    const stamp = members.map((id) => `${id}:${signingKeyFingerprint(this.signingByUser.get(id))}`).join("|");
+    const cached = this.memberKeyCache.get(conversationId);
+    if (cached && cached.stamp === stamp) return cached.keys;
+    const keys = selectSigningKeys(this.signingByUser, members);
+    this.memberKeyCache.set(conversationId, { stamp, keys });
+    return keys;
+  }
+
+  private enqueueBind(task: () => Promise<void>): void {
+    this.keysReady = this.keysReady.then(task, task);
+  }
+
+  private async publishSigningKeys(): Promise<void> {
+    await this.cipher.setSigningKeys(this.currentSigningKeys());
+  }
+
+  private async rebindHydratedKeys(): Promise<void> {
+    for (const [userId, keys] of this.remoteByUser) {
+      if (keys.length === 0) continue;
+      try {
+        this.signingByUser.set(userId, await this.bindRemoteKeysAsync(userId, keys));
+      } catch (error) {
+        log.warn(`Chat signing-key bind failed for ${userId}; using the cached list`, error);
+      }
+    }
+    if (this.signingByUser.size > 0) await this.publishSigningKeys();
+  }
+
+  private noteNegativeFailures(
+    raws: readonly RawChatEvent[],
+    errorsByBlob: ReadonlyMap<string, string>,
+    fingerprints: ReadonlyMap<string, string>,
+  ): void {
+    for (const raw of raws) {
+      const blob = raw.encoded_event;
+      if (!blob) continue;
+      const error = errorsByBlob.get(blob);
+      if (!error || !decryptErrorNeedsSignatureRefresh(error)) continue;
+      const senderId = raw.sender_id?.trim();
+      if (!senderId) continue;
+      const fingerprint = fingerprints.get(senderId);
+      if (!fingerprint) continue;
+      this.negativeDecrypt.remember(
+        negativeDecryptKeys({ encoded: blob, sequenceId: raw.sequence_id, eventId: raw.id }),
+        { senderId, fingerprint, error },
+      );
+    }
   }
 
   private rememberConversationKeys(
@@ -2302,6 +2505,18 @@ function missingVersionsOn(raws: RawChatEvent[], errorsByBlob: Map<string, strin
     if (version && !versions.includes(version)) versions.push(version);
   }
   return versions;
+}
+
+function errorsIndexedByEncoded(
+  encoded: readonly string[],
+  errorsByBlob: ReadonlyMap<string, string>,
+): Record<string, string> {
+  const errors: Record<string, string> = {};
+  encoded.forEach((blob, index) => {
+    const message = errorsByBlob.get(blob);
+    if (message) errors[String(index)] = message;
+  });
+  return errors;
 }
 
 function errorsByEncodedBlob(encoded: string[], errors: Record<string, string>): Map<string, string> {

@@ -1,30 +1,35 @@
+import { monitorEventLoopDelay, type IntervalHistogram } from "node:perf_hooks";
 import { log } from "../log.js";
 
-/** No real Activity payload (keepalive bytes do not count) while chats are active. */
-export const DEFAULT_STREAM_EVENT_STALE_MS = 3 * 60_000;
 /**
- * A chat counts as active when the stream or the poll saw it inside this window.
- * Silence with no activity in the window is a quiet room, not a wedged stream.
+ * No body bytes, keepalive lines included. A quiet room that still receives
+ * keepalives is healthy. A socket that delivers nothing is not.
  */
-export const DEFAULT_STREAM_ACTIVE_WINDOW_MS = 15 * 60_000;
+export const DEFAULT_STREAM_BYTE_STALE_MS = 60_000;
 /** Drop the HTTP/2 session on this cadence even when keepalives are still arriving. */
 export const DEFAULT_STREAM_RECYCLE_MS = 30 * 60_000;
+/** Warn when the event-loop delay histogram's p99 or max exceeds this. */
+export const EVENT_LOOP_DELAY_WARN_MS = 2_000;
 /** A polled message younger than this may still be in flight on a healthy stream. */
 export const DEFAULT_STREAM_MISS_GRACE_MS = 15_000;
 /** One health line per this interval. `0` turns the line off. */
 export const DEFAULT_STREAM_HEALTH_LOG_MS = 3 * 60_000;
-/** How often the supervisor samples liveness. Short enough to notice a 3 minute stall. */
+/** How often the supervisor samples liveness. Short enough to notice a 60s byte gap. */
 export const STREAM_LIVENESS_CHECK_MS = 15_000;
 
 export interface StreamLivenessConfig {
-  /** `0` disables the no-event reconnect. */
-  eventStaleMs: number;
-  activeWindowMs: number;
+  /** `0` disables the no-byte reconnect. Keepalive bytes count. */
+  byteStaleMs: number;
   /** `0` disables the proactive recycle. */
   recycleMs: number;
   missGraceMs: number;
   /** `0` disables the health line. */
   healthLogMs: number;
+}
+
+export interface EventLoopDelaySnapshot {
+  p99Ms: number;
+  maxMs: number;
 }
 
 export interface StreamLivenessState {
@@ -42,7 +47,7 @@ export interface StreamLivenessState {
   lastChatActivityAt?: number;
 }
 
-export type StreamReconnectKind = "event-stale" | "recycle" | "poll-miss";
+export type StreamReconnectKind = "byte-stale" | "recycle" | "poll-miss";
 
 export interface StreamLivenessDecision {
   action: "ok" | "reconnect";
@@ -52,8 +57,7 @@ export interface StreamLivenessDecision {
 
 export function defaultStreamLivenessConfig(): StreamLivenessConfig {
   return {
-    eventStaleMs: DEFAULT_STREAM_EVENT_STALE_MS,
-    activeWindowMs: DEFAULT_STREAM_ACTIVE_WINDOW_MS,
+    byteStaleMs: DEFAULT_STREAM_BYTE_STALE_MS,
     recycleMs: DEFAULT_STREAM_RECYCLE_MS,
     missGraceMs: DEFAULT_STREAM_MISS_GRACE_MS,
     healthLogMs: DEFAULT_STREAM_HEALTH_LOG_MS,
@@ -77,33 +81,20 @@ export function loadStreamLivenessConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): StreamLivenessConfig {
   const config: StreamLivenessConfig = {
-    eventStaleMs: readWholeMs(env, "ACTIVITY_STREAM_EVENT_STALE_MS", DEFAULT_STREAM_EVENT_STALE_MS),
-    activeWindowMs: readWholeMs(
-      env,
-      "ACTIVITY_STREAM_ACTIVE_WINDOW_MS",
-      DEFAULT_STREAM_ACTIVE_WINDOW_MS,
-    ),
+    byteStaleMs: readWholeMs(env, "ACTIVITY_STREAM_BYTE_STALE_MS", DEFAULT_STREAM_BYTE_STALE_MS),
     recycleMs: readWholeMs(env, "ACTIVITY_STREAM_RECYCLE_MS", DEFAULT_STREAM_RECYCLE_MS),
     missGraceMs: readWholeMs(env, "ACTIVITY_STREAM_MISS_GRACE_MS", DEFAULT_STREAM_MISS_GRACE_MS),
     healthLogMs: readWholeMs(env, "ACTIVITY_STREAM_HEALTH_LOG_MS", DEFAULT_STREAM_HEALTH_LOG_MS),
   };
-  if (
-    config.eventStaleMs > 0 &&
-    config.activeWindowMs > 0 &&
-    config.activeWindowMs < config.eventStaleMs
-  ) {
-    throw new Error(
-      "ACTIVITY_STREAM_ACTIVE_WINDOW_MS must be 0 or at least ACTIVITY_STREAM_EVENT_STALE_MS",
-    );
-  }
   return config;
 }
 
 /**
- * Event liveness, separate from keepalive bytes.
+ * Byte liveness, keepalive included.
  * A poll miss is proof the socket is stale. Otherwise a connected socket is
- * stale when chats were active recently and no payload has arrived, or when
- * the session has been up long enough to recycle.
+ * stale when no body byte has arrived, or when the session is due to recycle.
+ * Quiet rooms that still receive keepalives stay up. There is no "chat was
+ * active recently" gate.
  */
 export function decideStreamLiveness(options: {
   now: number;
@@ -112,11 +103,11 @@ export function decideStreamLiveness(options: {
   /** The catch-up poll just handled a message this socket should have delivered. */
   pollMissed?: boolean;
   /**
-   * An event-stale reconnect already ran and no newer payload has arrived.
-   * Recycle and poll-miss still fire. This stops a quiet gap from reconnecting
-   * on every check until the active window ends.
+   * A byte-stale reconnect already ran and no newer byte has arrived.
+   * Recycle and poll-miss still fire. This stops one dead socket from
+   * reconnecting on every check until bytes show up.
    */
-  suppressEventStale?: boolean;
+  suppressByteStale?: boolean;
 }): StreamLivenessDecision {
   if (options.pollMissed) {
     return {
@@ -130,14 +121,14 @@ export function decideStreamLiveness(options: {
     return { action: "ok", reason: "" };
   }
   const { now, state, config } = options;
-  if (!options.suppressEventStale && config.eventStaleMs > 0 && chatsAreActive(state, config, now)) {
-    const anchor = Math.max(connectedAt, state.lastEventAt ?? 0);
+  if (!options.suppressByteStale && config.byteStaleMs > 0) {
+    const anchor = Math.max(connectedAt, state.lastByteAt ?? 0);
     const silentFor = now - anchor;
-    if (silentFor >= config.eventStaleMs) {
+    if (silentFor >= config.byteStaleMs) {
       return {
         action: "reconnect",
-        kind: "event-stale",
-        reason: `stream stale: no events for ${Math.round(silentFor / 1000)}s, reconnecting`,
+        kind: "byte-stale",
+        reason: `stream stale: no bytes for ${Math.round(silentFor / 1000)}s, reconnecting`,
       };
     }
   }
@@ -151,19 +142,25 @@ export function decideStreamLiveness(options: {
   return { action: "ok", reason: "" };
 }
 
-function chatsAreActive(
-  state: StreamLivenessState,
-  config: StreamLivenessConfig,
-  now: number,
-): boolean {
-  if (!(config.activeWindowMs > 0)) return false;
-  const at = state.lastChatActivityAt;
-  if (at === undefined || !Number.isFinite(at)) return false;
-  const age = now - at;
-  return age >= 0 && age <= config.activeWindowMs;
+export function readEventLoopDelay(histogram: IntervalHistogram): EventLoopDelaySnapshot {
+  return {
+    p99Ms: histogram.percentile(99) / 1e6,
+    maxMs: histogram.max / 1e6,
+  };
 }
 
-export function formatStreamHealth(state: StreamLivenessState, now: number): string {
+export function eventLoopDelayOver(
+  snapshot: EventLoopDelaySnapshot,
+  limitMs = EVENT_LOOP_DELAY_WARN_MS,
+): boolean {
+  return snapshot.p99Ms > limitMs || snapshot.maxMs > limitMs;
+}
+
+export function formatStreamHealth(
+  state: StreamLivenessState,
+  now: number,
+  loop?: EventLoopDelaySnapshot,
+): string {
   const seconds = (at: number | undefined) => {
     if (at === undefined || !Number.isFinite(at)) return "none";
     return `${Math.max(0, Math.round((now - at) / 1000))}s`;
@@ -172,7 +169,10 @@ export function formatStreamHealth(state: StreamLivenessState, now: number): str
     state.lastPollIntervalMs === undefined || !Number.isFinite(state.lastPollIntervalMs)
       ? "none"
       : `${Math.max(0, Math.round(state.lastPollIntervalMs))}ms`;
-  return `stream health: last event ${seconds(state.lastEventAt)}, last keepalive ${seconds(state.lastByteAt)}, last poll ${seconds(state.lastPollAt)}, poll interval ${interval}`;
+  const base = `stream health: last event ${seconds(state.lastEventAt)}, last keepalive ${seconds(state.lastByteAt)}, last poll ${seconds(state.lastPollAt)}, poll interval ${interval}`;
+  if (!loop) return base;
+  const ms = (value: number) => `${Math.max(0, Math.round(value))}ms`;
+  return `${base}, event loop p99 ${ms(loop.p99Ms)} max ${ms(loop.maxMs)}`;
 }
 
 export interface StreamLivenessSupervisorDeps {
@@ -185,9 +185,10 @@ export interface StreamLivenessSupervisorDeps {
 }
 
 /**
- * Samples event liveness on a short interval. Poll misses reconnect from the
- * poller itself so they do not wait for this timer. One event-stale reconnect
- * is armed until a newer payload arrives; recycle is not suppressed.
+ * Samples byte liveness on a short interval. Poll misses reconnect from the
+ * poller itself so they do not wait for this timer. One byte-stale reconnect
+ * is armed until a newer byte arrives; recycle is not suppressed.
+ * Event-loop delay is sampled on the same timer and included in the health line.
  */
 export function startStreamLivenessSupervisor(
   deps: StreamLivenessSupervisorDeps,
@@ -195,8 +196,11 @@ export function startStreamLivenessSupervisor(
   const now = deps.now ?? (() => Date.now());
   const info = deps.logInfo ?? ((message: string) => log.info(message));
   const warn = deps.logWarn ?? ((message: string) => log.warn(message));
+  const histogram = monitorEventLoopDelay({ resolution: 20 });
+  histogram.enable();
   let stopped = false;
-  let eventStaleLatch: number | undefined;
+  let byteStaleLatch: number | undefined;
+  let delayWarned = false;
   let lastHealthAt = now();
 
   const beat = () => {
@@ -209,26 +213,38 @@ export function startStreamLivenessSupervisor(
       return;
     }
     const at = now();
+    const loop = readEventLoopDelay(histogram);
+    if (eventLoopDelayOver(loop)) {
+      if (!delayWarned) {
+        delayWarned = true;
+        warn(
+          `event loop delay p99 ${Math.round(loop.p99Ms)}ms max ${Math.round(loop.maxMs)}ms`,
+        );
+      }
+    } else {
+      delayWarned = false;
+    }
     if (
-      eventStaleLatch !== undefined &&
-      state.lastEventAt !== undefined &&
-      state.lastEventAt > eventStaleLatch
+      byteStaleLatch !== undefined &&
+      state.lastByteAt !== undefined &&
+      state.lastByteAt > byteStaleLatch
     ) {
-      eventStaleLatch = undefined;
+      byteStaleLatch = undefined;
     }
     if (deps.config.healthLogMs > 0 && at - lastHealthAt >= deps.config.healthLogMs) {
       lastHealthAt = at;
-      info(formatStreamHealth(state, at));
+      info(formatStreamHealth(state, at, loop));
+      histogram.reset();
     }
     const decision = decideStreamLiveness({
       now: at,
       state,
       config: deps.config,
-      suppressEventStale: eventStaleLatch !== undefined,
+      suppressByteStale: byteStaleLatch !== undefined,
     });
     if (decision.action !== "reconnect") return;
-    if (decision.kind === "event-stale") {
-      eventStaleLatch = state.lastEventAt ?? state.connectedAt ?? at;
+    if (decision.kind === "byte-stale") {
+      byteStaleLatch = state.lastByteAt ?? state.connectedAt ?? at;
     }
     warn(decision.reason);
     try {
@@ -246,6 +262,7 @@ export function startStreamLivenessSupervisor(
     stop() {
       stopped = true;
       clearInterval(timer);
+      histogram.disable();
     },
   };
 }

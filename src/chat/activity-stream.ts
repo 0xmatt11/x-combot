@@ -110,21 +110,56 @@ export async function readActivityBody(
   };
   options?.signal?.addEventListener("abort", onAbort, { once: true });
   try {
-    while (true) {
-      if (options?.signal?.aborted) return;
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value && value.byteLength > 0) options?.onBytes?.();
-      buffer += decoder.decode(value, { stream: true });
-      const taken = takeActivityLines(buffer);
-      buffer = taken.rest;
-      for (const line of taken.lines) {
-        await dispatchActivityLine(line, onEvent);
+    const queue: unknown[] = [];
+    let reading = true;
+    let wake: (() => void) | undefined;
+    const poke = () => {
+      const notify = wake;
+      wake = undefined;
+      notify?.();
+    };
+    const consumer = (async () => {
+      for (;;) {
+        const next = queue.shift();
+        if (next !== undefined) {
+          await dispatchParsed(next, onEvent);
+          continue;
+        }
+        if (!reading) return;
+        await new Promise<void>((resolve) => {
+          if (queue.length > 0 || !reading) {
+            resolve();
+            return;
+          }
+          wake = resolve;
+        });
       }
+    })();
+    const pushLine = (line: string) => {
+      const parsed = parseActivityLine(line);
+      if (parsed === undefined) return;
+      queue.push(parsed);
+      poke();
+    };
+    try {
+      while (true) {
+        if (options?.signal?.aborted) break;
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) options?.onBytes?.();
+        buffer += decoder.decode(value, { stream: true });
+        const taken = takeActivityLines(buffer);
+        buffer = taken.rest;
+        for (const line of taken.lines) pushLine(line);
+      }
+      buffer += decoder.decode();
+      const tail = buffer.trim();
+      if (tail) pushLine(tail);
+    } finally {
+      reading = false;
+      poke();
+      if (!options?.signal?.aborted) await consumer;
     }
-    buffer += decoder.decode();
-    const tail = buffer.trim();
-    if (tail) await dispatchActivityLine(tail, onEvent);
   } finally {
     options?.signal?.removeEventListener("abort", onAbort);
     try {
@@ -135,17 +170,19 @@ export async function readActivityBody(
   }
 }
 
-async function dispatchActivityLine(
-  line: string,
-  onEvent: (body: unknown) => Promise<void>,
-): Promise<void> {
-  let parsed: unknown;
+function parseActivityLine(line: string): unknown | undefined {
   try {
-    parsed = JSON.parse(line);
+    return JSON.parse(line) as unknown;
   } catch {
     log.warn("Ignoring a non-JSON Activity stream line");
-    return;
+    return undefined;
   }
+}
+
+async function dispatchParsed(
+  parsed: unknown,
+  onEvent: (body: unknown) => Promise<void>,
+): Promise<void> {
   try {
     await onEvent(parsed);
   } catch (error) {

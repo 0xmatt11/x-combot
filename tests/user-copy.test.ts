@@ -169,6 +169,7 @@ describe("chat copy", () => {
     const surfaces: Array<[string, string]> = [
       ["readme", fs.readFileSync("README.md", "utf8")],
       ["help", loaded.help],
+      ["help_short", loaded.help_short ?? ""],
       ["admin_help", loaded.admin_help ?? ""],
       ["welcome", loaded.welcome.text],
       ["rules", loaded.rules],

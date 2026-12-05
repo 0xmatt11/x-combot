@@ -1,21 +1,24 @@
 import http2 from "node:http2";
 import { afterEach, describe, expect, it } from "vitest";
 import { openDedicatedActivityStream } from "../src/chat/activity-connection.js";
-import { headerBackoffMs } from "../src/x/live-client.js";
+import { activityBackfillRejected, headerBackoffMs } from "../src/x/live-client.js";
 
 interface Fixture {
   origin: string;
   sessions: http2.ServerHttp2Session[];
+  paths: string[];
   close: () => Promise<void>;
 }
 
 async function startServer(): Promise<Fixture> {
   const sessions: http2.ServerHttp2Session[] = [];
+  const paths: string[] = [];
   const server = http2.createServer();
   server.on("session", (session) => {
     sessions.push(session);
   });
   server.on("stream", (stream, headers) => {
+    paths.push(String(headers[":path"] ?? ""));
     const authorization = headers.authorization;
     if (authorization === "Bearer limited") {
       stream.respond({ ":status": 429, "retry-after": "12" });
@@ -39,6 +42,7 @@ async function startServer(): Promise<Fixture> {
   return {
     origin: `http://127.0.0.1:${address.port}`,
     sessions,
+    paths,
     close: () =>
       new Promise((resolve) => {
         server.close(() => resolve());
@@ -89,6 +93,7 @@ describe("dedicated Activity stream connection", () => {
       origin: fixture.origin,
     });
     expect(response.status).toBe(200);
+    expect(fixture.paths[0]).toContain("backfill_minutes=2");
     expect(await readText(response)).toContain("chat.received");
     expect(fixture.sessions).toHaveLength(1);
     const opened = fixture.sessions[0];
@@ -129,5 +134,28 @@ describe("dedicated Activity stream connection", () => {
     if (!session) throw new Error("missing session");
     await sessionClosed(session);
     expect(session.closed || session.destroyed).toBe(true);
+  });
+
+  it("omits backfill_minutes when asked for 0", async () => {
+    const fixture = await startServer();
+    closers.push(fixture.close);
+    const controller = new AbortController();
+    controllers.push(controller);
+    const response = await openDedicatedActivityStream({
+      token: "stream-token",
+      signal: controller.signal,
+      origin: fixture.origin,
+      backfillMinutes: 0,
+    });
+    expect(response.status).toBe(200);
+    expect(fixture.paths[0]).not.toContain("backfill_minutes");
+    controller.abort();
+  });
+
+  it("recognizes X's unauthorized backfill_minutes 400 body", () => {
+    const body =
+      '{"errors":[{"parameters":{"backfill_minutes":["2"]},"message":"Stream is not authorized to use backfill_minutes parameter"}],"title":"Invalid Request"}';
+    expect(activityBackfillRejected(body)).toBe(true);
+    expect(activityBackfillRejected('{"title":"Unauthorized"}')).toBe(false);
   });
 });

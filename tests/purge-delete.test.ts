@@ -207,6 +207,27 @@ describe("Chat delete batches", () => {
     expect(cipher.deleted[1]).toEqual([`seq-${CHAT_DELETE_BATCH_LIMIT}`]);
   });
 
+  it("retries a 503 and then deletes the batch", async () => {
+    const sleeps: number[] = [];
+    const store = new Store(":memory:");
+    stores.push(store);
+    const http = new FakeHttp();
+    const cipher = new FakeCipher();
+    http.deleteError = Object.assign(new Error("upstream"), { status: 503 });
+    const chat = new ChatService(http, cipher, store, {
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    const result = await chat.deleteMessages(GROUP, [
+      { eventId: "evt-a", sequenceId: "seq-a" },
+    ]);
+    expect(result.deletedIds).toEqual(["evt-a"]);
+    expect(sleeps).toEqual([200]);
+    expect(http.deletes).toHaveLength(1);
+    expect(cipher.deleted).toEqual([["seq-a"], ["seq-a"]]);
+  });
+
   it("stops on 429 and a later delete skips X until the backoff ends", async () => {
     let now = 1_000_000;
     const store = new Store(":memory:");
@@ -432,7 +453,8 @@ describe("!purge replies", () => {
     expect(reply(cipher)).not.toMatch(/group admin/);
     expect(reply(cipher)).not.toMatch(/messages\/delete/);
     const posted = http.deletes.flatMap((body) => body.sequence_ids as string[]);
-    expect(posted).toHaveLength(2);
+    expect(posted).toEqual(expect.arrayContaining(["seq-kept-0", "seq-kept-1"]));
+    expect(posted).toHaveLength(3);
   });
 
   it("keeps deleting after a 400 and says how many could not be deleted", async () => {
@@ -442,7 +464,7 @@ describe("!purge replies", () => {
     http.rejectStatus = 400;
     await purge(engine, 4, "purge-bad");
     const posted = http.deletes.flatMap((body) => body.sequence_ids as string[]);
-    expect(posted.sort()).toEqual(["seq-0", "seq-2", "seq-3"]);
+    expect(posted.sort()).toEqual(["seq-0", "seq-2", "seq-3", "seq-purge-bad"]);
     expect(posted).not.toContain("seq-1");
     expect(reply(cipher)).toMatch(/Deleted 3 of 4\./);
     expect(reply(cipher)).toMatch(/1 couldn't be deleted\./);
@@ -460,7 +482,10 @@ describe("!purge replies", () => {
     expect(reply(cipher)).toMatch(/group admin/);
     expect(reply(cipher)).toMatch(/1 couldn't be deleted/);
     expect(reply(cipher)).not.toMatch(/messages\/delete/);
-    expect(http.deletes.flatMap((body) => body.sequence_ids as string[])).toEqual(["seq-1"]);
+    expect(http.deletes.flatMap((body) => body.sequence_ids as string[])).toEqual([
+      "seq-1",
+      "seq-purge-403",
+    ]);
   });
 
   it("records a sequence id from the send response so the reply can be purged", async () => {

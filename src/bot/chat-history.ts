@@ -373,6 +373,29 @@ export class ChatHistory {
    * A later copy of the same message keeps the stamp via the tombstone table.
    * This never runs `DELETE` on `chat_history_messages`.
    */
+  /**
+   * True when a previous delete stamped this message.
+   * `!purge` skips these ids instead of sending them to X again.
+   * A tombstone counts even when the message row was not linked yet.
+   */
+  isDeletedInX(conversationId: string, keys: readonly string[]): boolean {
+    if (!this.enabled || !conversationId) return false;
+    for (const key of keys) {
+      const trimmed = key.trim();
+      if (!trimmed || trimmed.startsWith("cipher:")) continue;
+      const tomb = this.db
+        .prepare(
+          `SELECT 1 AS hit FROM chat_history_tombstones
+           WHERE conversation_id = ? AND target_key = ?`,
+        )
+        .get(conversationId, trimmed) as { hit: number } | undefined;
+      if (tomb) return true;
+      const row = this.findRow(conversationId, [trimmed]);
+      if (row?.deleted_in_x_at) return true;
+    }
+    return false;
+  }
+
   markDeleted(
     conversationId: string,
     keys: readonly string[],

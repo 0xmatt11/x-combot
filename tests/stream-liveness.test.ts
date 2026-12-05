@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startActivityStream } from "../src/chat/activity-stream.js";
+import { readActivityBody } from "../src/chat/activity-stream.js";
 import {
   decideStreamLiveness,
-  DEFAULT_STREAM_ACTIVE_WINDOW_MS,
-  DEFAULT_STREAM_EVENT_STALE_MS,
+  DEFAULT_STREAM_BYTE_STALE_MS,
   DEFAULT_STREAM_HEALTH_LOG_MS,
   DEFAULT_STREAM_MISS_GRACE_MS,
   DEFAULT_STREAM_RECYCLE_MS,
@@ -16,8 +16,7 @@ import {
 } from "../src/chat/stream-liveness.js";
 
 const config: StreamLivenessConfig = {
-  eventStaleMs: 180_000,
-  activeWindowMs: 900_000,
+  byteStaleMs: 60_000,
   recycleMs: 1_800_000,
   missGraceMs: 15_000,
   healthLogMs: 180_000,
@@ -28,18 +27,18 @@ function state(partial: StreamLivenessState = {}): StreamLivenessState {
 }
 
 describe("decideStreamLiveness", () => {
-  it("reconnects when chats were active and no payload has arrived", () => {
+  it("reconnects when no byte, keepalive included, has arrived for 60s", () => {
     const decision = decideStreamLiveness({
-      now: 200_000,
+      now: 60_000,
       config,
-      state: state({ connectedAt: 0, lastByteAt: 199_000, lastChatActivityAt: 100_000 }),
+      state: state({ connectedAt: 0, lastByteAt: 0, lastEventAt: 0 }),
     });
     expect(decision.action).toBe("reconnect");
-    expect(decision.kind).toBe("event-stale");
-    expect(decision.reason).toBe("stream stale: no events for 200s, reconnecting");
+    expect(decision.kind).toBe("byte-stale");
+    expect(decision.reason).toBe("stream stale: no bytes for 60s, reconnecting");
   });
 
-  it("ignores keepalive bytes when measuring event silence", () => {
+  it("treats a keepalive byte as proof the socket is alive", () => {
     const quiet = decideStreamLiveness({
       now: 200_000,
       config,
@@ -47,19 +46,18 @@ describe("decideStreamLiveness", () => {
         connectedAt: 0,
         lastByteAt: 200_000,
         lastEventAt: 0,
-        lastChatActivityAt: 0,
       }),
     });
-    expect(quiet.reason).toBe("stream stale: no events for 200s, reconnecting");
+    expect(quiet.action).toBe("ok");
   });
 
-  it("does not treat a quiet room as a stale stream", () => {
+  it("does not require a recent chat before reconnecting a silent socket", () => {
     const decision = decideStreamLiveness({
-      now: 1_000_000,
+      now: 60_000,
       config,
-      state: state({ connectedAt: 0, lastChatActivityAt: 0, lastByteAt: 1_000_000 }),
+      state: state({ connectedAt: 0, lastByteAt: 0 }),
     });
-    expect(decision.action).toBe("ok");
+    expect(decision.kind).toBe("byte-stale");
   });
 
   it("gives a fresh socket a full stale window", () => {
@@ -69,20 +67,19 @@ describe("decideStreamLiveness", () => {
       state: state({
         connectedAt: 1_000_000,
         lastEventAt: 100_000,
-        lastChatActivityAt: 100_000,
         lastByteAt: 1_000_000,
       }),
     });
     expect(decision.action).toBe("ok");
   });
 
-  it("suppresses a second event-stale reconnect until a newer payload arrives", () => {
+  it("suppresses a second byte-stale reconnect until a newer byte arrives", () => {
     const shared = {
       now: 400_000,
       config,
-      state: state({ connectedAt: 200_000, lastEventAt: 0, lastChatActivityAt: 0 }),
+      state: state({ connectedAt: 200_000, lastByteAt: 200_000 }),
     };
-    expect(decideStreamLiveness({ ...shared, suppressEventStale: true }).action).toBe("ok");
+    expect(decideStreamLiveness({ ...shared, suppressByteStale: true }).action).toBe("ok");
   });
 
   it("recycles a long-lived session even when events are flowing", () => {
@@ -124,12 +121,12 @@ describe("decideStreamLiveness", () => {
   });
 
   it("honors disabled thresholds", () => {
-    const off: StreamLivenessConfig = { ...config, eventStaleMs: 0, recycleMs: 0 };
+    const off: StreamLivenessConfig = { ...config, byteStaleMs: 0, recycleMs: 0 };
     expect(
       decideStreamLiveness({
         now: 9_000_000,
         config: off,
-        state: state({ connectedAt: 0, lastChatActivityAt: 9_000_000 }),
+        state: state({ connectedAt: 0, lastByteAt: 0 }),
       }).action,
     ).toBe("ok");
   });
@@ -138,25 +135,19 @@ describe("decideStreamLiveness", () => {
 describe("loadStreamLivenessConfig", () => {
   it("uses the documented defaults", () => {
     expect(loadStreamLivenessConfig({})).toEqual({
-      eventStaleMs: DEFAULT_STREAM_EVENT_STALE_MS,
-      activeWindowMs: DEFAULT_STREAM_ACTIVE_WINDOW_MS,
+      byteStaleMs: DEFAULT_STREAM_BYTE_STALE_MS,
       recycleMs: DEFAULT_STREAM_RECYCLE_MS,
       missGraceMs: DEFAULT_STREAM_MISS_GRACE_MS,
       healthLogMs: DEFAULT_STREAM_HEALTH_LOG_MS,
     });
   });
 
-  it("accepts 0 as off and rejects a window shorter than the stale threshold", () => {
+  it("accepts 0 as off and rejects a non-numeric byte threshold", () => {
     expect(loadStreamLivenessConfig({ ACTIVITY_STREAM_RECYCLE_MS: "0" }).recycleMs).toBe(0);
-    expect(() => loadStreamLivenessConfig({ ACTIVITY_STREAM_EVENT_STALE_MS: "nope" })).toThrow(
-      /ACTIVITY_STREAM_EVENT_STALE_MS/,
+    expect(loadStreamLivenessConfig({ ACTIVITY_STREAM_BYTE_STALE_MS: "0" }).byteStaleMs).toBe(0);
+    expect(() => loadStreamLivenessConfig({ ACTIVITY_STREAM_BYTE_STALE_MS: "nope" })).toThrow(
+      /ACTIVITY_STREAM_BYTE_STALE_MS/,
     );
-    expect(() =>
-      loadStreamLivenessConfig({
-        ACTIVITY_STREAM_EVENT_STALE_MS: "180000",
-        ACTIVITY_STREAM_ACTIVE_WINDOW_MS: "1000",
-      }),
-    ).toThrow(/ACTIVITY_STREAM_ACTIVE_WINDOW_MS/);
   });
 });
 
@@ -181,12 +172,11 @@ describe("startStreamLivenessSupervisor", () => {
     vi.useRealTimers();
   });
 
-  it("reconnects once for event silence, then again after a newer payload, and logs health", async () => {
+  it("reconnects once for byte silence, then again after a newer byte, and logs health", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     let now = 0;
     const current: StreamLivenessState = {
       connectedAt: 0,
-      lastChatActivityAt: 0,
       lastByteAt: 0,
     };
     const warnings: string[] = [];
@@ -194,8 +184,7 @@ describe("startStreamLivenessSupervisor", () => {
     let reconnects = 0;
     const supervisor = startStreamLivenessSupervisor({
       config: {
-        eventStaleMs: 60_000,
-        activeWindowMs: 15 * 60_000,
+        byteStaleMs: 60_000,
         recycleMs: 0,
         missGraceMs: 15_000,
         healthLogMs: STREAM_LIVENESS_CHECK_MS,
@@ -212,14 +201,15 @@ describe("startStreamLivenessSupervisor", () => {
     now = 60_000;
     await vi.advanceTimersByTimeAsync(STREAM_LIVENESS_CHECK_MS);
     expect(reconnects).toBe(1);
-    expect(warnings[0]).toBe("stream stale: no events for 60s, reconnecting");
+    expect(warnings).toContain("stream stale: no bytes for 60s, reconnecting");
     expect(infos[0]).toContain("stream health:");
+    expect(infos[0]).toContain("event loop p99");
 
     now = 75_000;
     await vi.advanceTimersByTimeAsync(STREAM_LIVENESS_CHECK_MS);
     expect(reconnects).toBe(1);
 
-    current.lastEventAt = 75_000;
+    current.lastByteAt = 75_000;
     now = 140_000;
     await vi.advanceTimersByTimeAsync(STREAM_LIVENESS_CHECK_MS);
     expect(reconnects).toBe(2);
@@ -269,5 +259,40 @@ describe("activity stream reconnect", () => {
     expect(maxActive).toBe(1);
     handle.stop();
     await vi.waitFor(() => expect(active).toBe(0));
+  });
+});
+
+describe("activity stream read queue", () => {
+  it("reads the next chunk while a handler is still stalled", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chunks = [
+      new TextEncoder().encode('{"n":1}\n'),
+      new TextEncoder().encode('{"n":2}\n'),
+    ];
+    let pulls = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const next = chunks[pulls];
+        pulls += 1;
+        if (!next) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(next);
+      },
+    });
+    let handlers = 0;
+    const done = readActivityBody(stream, async () => {
+      handlers += 1;
+      if (handlers === 1) await gate;
+    });
+    await vi.waitFor(() => expect(pulls).toBeGreaterThanOrEqual(2));
+    expect(handlers).toBe(1);
+    release();
+    await done;
+    expect(handlers).toBe(2);
   });
 });

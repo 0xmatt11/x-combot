@@ -303,7 +303,7 @@ describe("command cleanup", () => {
     expect(readme).toMatch(/does not delete or hide that reply/);
     expect(readme).toMatch(/quote strip on the reply can show the command as deleted/);
     expect(COMMAND_CLEANUP_MS).toBe(15 * 60 * 1000);
-    expect(loaded.help).toMatch(/muted member's new command is deleted right away/);
+    expect(loaded.help).toMatch(/new messages are deleted right away/);
     expect(readme).toMatch(/deleted_by='mute'/);
     expect(readme).toMatch(/deleted_by='cleanup'/);
     expect(readme).toMatch(/!audit/);
@@ -349,5 +349,74 @@ describe("command cleanup", () => {
       .prepare("SELECT COUNT(*) AS n FROM chat_message_index WHERE event_id = ?")
       .get("cmd-rules") as { n: number };
     expect(indexed.n).toBe(1);
+  });
+
+  it("does not delete a command that !purge already removed", async () => {
+    vi.useFakeTimers();
+    const { engine, client, store } = setup();
+    store.authorizeChat(chatId);
+    await engine.processEvent(
+      message({
+        id: "cmd-rules",
+        senderId: alice.id,
+        conversationId: chatId,
+        text: "!rules",
+        sequenceId: "41",
+        createdAt: "2024-01-01T00:00:00.000Z",
+      }),
+    );
+    await engine.processEvent(
+      message({
+        id: "purge-1",
+        senderId: owner.id,
+        sender: owner,
+        conversationId: chatId,
+        text: "!purge 5",
+        sequenceId: "42",
+        createdAt: "2024-01-01T00:00:01.000Z",
+      }),
+    );
+    const before = client.deleted.filter((id) => id === "cmd-rules").length;
+    expect(before).toBe(1);
+    await age(COMMAND_CLEANUP_MS);
+    expect(client.deleted.filter((id) => id === "cmd-rules")).toHaveLength(1);
+  });
+
+  it("stops cleanup deletes after X says the bot is not a member", async () => {
+    vi.useFakeTimers();
+    const { engine, client, store } = setup();
+    store.authorizeChat(chatId);
+    let calls = 0;
+    client.deleteEvent = async () => {
+      calls += 1;
+      return {
+        deleted: false,
+        error:
+          "Invalid request: the messages are not deletable with the requested action, or you are not a member of this conversation.",
+        status: 400,
+      };
+    };
+    await engine.processEvent(
+      message({
+        id: "cmd-a",
+        senderId: alice.id,
+        conversationId: chatId,
+        text: "!rules",
+        sequenceId: "41",
+      }),
+    );
+    await age(COMMAND_CLEANUP_MS);
+    expect(calls).toBe(1);
+    await engine.processEvent(
+      message({
+        id: "cmd-b",
+        senderId: alice.id,
+        conversationId: chatId,
+        text: "!help",
+        sequenceId: "42",
+      }),
+    );
+    await age(COMMAND_CLEANUP_MS);
+    expect(calls).toBe(1);
   });
 });

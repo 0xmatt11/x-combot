@@ -1,8 +1,10 @@
 import http2 from "node:http2";
 import { Readable } from "node:stream";
 
-/** Stream flow-control window. The default 64KiB stalls a paused reader. */
+/** Stream flow-control window. The reader does not pause on handlers, so this stays large. */
 const ACTIVITY_STREAM_WINDOW = 1024 * 1024;
+/** Replayed on every connect. `processed_events` and sequence ids drop duplicates. */
+export const ACTIVITY_STREAM_BACKFILL_MINUTES = 2;
 
 export interface DedicatedActivityStreamOptions {
   token: string;
@@ -14,25 +16,31 @@ export interface DedicatedActivityStreamOptions {
    * with the process-wide fetch client.
    */
   origin: string;
+  /**
+   * Minutes of replay to request. Default `ACTIVITY_STREAM_BACKFILL_MINUTES`.
+   * 0 omits the parameter. X returns 400 for apps not authorized to use it.
+   */
+  backfillMinutes?: number;
 }
 
 /**
  * `GET /2/activity/stream` on a private HTTP/2 session.
  *
- * Node's global `fetch` (undici) multiplexes every `api.x.com` call onto one
- * HTTP/2 connection. A long-lived stream on that session can stall its
- * flow-control window: blank keepalive DATA frames still arrive, so a
- * byte-level watchdog stays fresh, but `chat.received` sits in the server
- * buffer until some other request on the same connection flushes it. That
- * session is also the steady main-thread CPU: nghttp2 keeps spinning on the
- * wedged stream while no chat events are delivered. Polls and sends stay on
- * undici. This socket is a new TLS session every connect, and `destroy()`
- * drops it so a reconnect cannot land on the wedged one.
+ * The session is not shared with polls and sends. That isolation is not what
+ * was freezing the process. Measured on 2026-11-29: the Activity socket was
+ * healthy, and the main thread sat at 100% CPU inside chat-xdk 0.5.0
+ * `decryptEvents`, which verifies every signing key it is given. While that
+ * ran, the process could not read bytes already delivered, so replies were
+ * minutes late. Decrypt now runs on a worker. `backfill_minutes` asks X for
+ * a short replay on each connect; the engine drops events already stored in
+ * `processed_events` or already handled by sequence id.
  */
 export function openDedicatedActivityStream(
   options: DedicatedActivityStreamOptions,
 ): Promise<Response> {
   const url = new URL("/2/activity/stream", options.origin);
+  const backfill = options.backfillMinutes ?? ACTIVITY_STREAM_BACKFILL_MINUTES;
+  if (backfill > 0) url.searchParams.set("backfill_minutes", String(backfill));
   const client = http2.connect(url.origin, {
     settings: { initialWindowSize: ACTIVITY_STREAM_WINDOW },
   });
