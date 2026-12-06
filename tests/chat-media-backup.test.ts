@@ -108,6 +108,29 @@ describe("inbound media descriptors", () => {
     expect(mediaExtension("audio", "voice.mp3")).toBe("mp3");
     expect(mediaExtension("image")).toBe("jpg");
   });
+
+  it("keeps the image marker when a media attachment has no download hash", () => {
+    const event = chatEventToDm(
+      GROUP,
+      { id: "evt-legacy", sender_id: "alice" },
+      {
+        type: "message",
+        content: {
+          contentType: "media",
+          attachments: [
+            {
+              attachmentType: "media",
+              legacyMediaUrlHttps: "https://ton.x.com/i/ton/data/xchat_media/abc",
+            },
+          ],
+        },
+      },
+    );
+    expect(event?.eventType).toBe("MessageCreate");
+    expect(event?.text).toBe("");
+    expect(event?.media).toBe("image");
+    expect(event?.mediaFiles).toBeUndefined();
+  });
 });
 
 describe("chat media backup", () => {
@@ -434,6 +457,60 @@ describe("chat media backup", () => {
     await backup.drain();
     expect(downloads).toBe(1);
     expect(clock).toBeGreaterThanOrEqual(holdUntil);
+    store.close();
+  });
+
+  it("writes a pending row before downloading and resumes it from a new process", async () => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dir = tempDir();
+    const root = path.join(dir, "chat-media");
+    const store = new Store(path.join(dir, "bot.sqlite"));
+    const history = createChatHistory(store.db);
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let firstDownloads = 0;
+    const first = createChatMediaBackup({
+      rootDir: root,
+      cwd: dir,
+      download: async () => {
+        firstDownloads += 1;
+        await gate;
+        return new Uint8Array([1]);
+      },
+      decrypt: (_conversationId, _version, bytes) => bytes,
+      hasKey: () => true,
+    });
+    first.attach(history);
+    first.note({
+      conversationId: GROUP,
+      messageId: "msg-pending",
+      createdAt: DAY,
+      files: [imageFile({ mediaHashKey: "pend1", filename: "photo.png" })],
+    });
+    expect(firstDownloads).toBe(1);
+    expect(history.listPendingMedia().map((row) => row.mediaHashKey)).toEqual(["pend1"]);
+
+    let resumed = 0;
+    const second = createChatMediaBackup({
+      rootDir: root,
+      cwd: dir,
+      download: async () => {
+        resumed += 1;
+        return new Uint8Array([5, 5]);
+      },
+      decrypt: (_conversationId, _version, bytes) => bytes,
+      hasKey: () => true,
+    });
+    second.attach(history);
+    await second.drain();
+    expect(resumed).toBe(1);
+    expect(history.mediaRecorded(GROUP, "msg-pending", 1)).toBe(true);
+    expect(history.listPendingMedia()).toEqual([]);
+    release?.();
+    await first.drain();
+    expect(firstDownloads).toBe(1);
     store.close();
   });
 

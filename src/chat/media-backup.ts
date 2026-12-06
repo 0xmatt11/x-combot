@@ -211,10 +211,13 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
     queued.delete(job.key);
   }
 
-  function giveUp(job: MediaJob, error: unknown, reason: GiveUp, skipped = false): void {
+  function giveUp(job: MediaJob, error: unknown, reason: GiveUp, skipped = false, persist = false): void {
     const index = job.kind === "download" ? job.file.index : job.index;
     gaveUp.set(job.key, reason);
     finish(job);
+    if (persist && job.kind === "download") {
+      history?.markMediaFailed(job.conversationId, job.messageId, index);
+    }
     const detail = shortError(error);
     log.warn(
       skipped
@@ -241,11 +244,11 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
       return;
     }
     if (isTooLarge(error)) {
-      giveUp(job, error, "permanent", true);
+      giveUp(job, error, "permanent", true, true);
       return;
     }
     if (isPermanentStatus(error)) {
-      giveUp(job, error, "permanent");
+      giveUp(job, error, "permanent", false, true);
       return;
     }
     job.attempts += 1;
@@ -332,6 +335,7 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
         new Error(`${job.file.filesizeBytes} bytes exceeds the media backup cap of ${maxBytes}`),
         "permanent",
         true,
+        true,
       );
       return;
     }
@@ -371,11 +375,16 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
       retryDownload(job, error);
       return;
     }
+    if (recorded(job.conversationId, messageId, index) || recorded(job.conversationId, job.messageId, index)) {
+      finish(job);
+      return;
+    }
     if (ceiling !== undefined && ciphertext.byteLength > ceiling) {
       giveUp(
         job,
         new Error(`${ciphertext.byteLength} bytes exceeds the media backup cap of ${maxBytes}`),
         "permanent",
+        true,
         true,
       );
       return;
@@ -388,7 +397,7 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
       return;
     }
     if (plaintext.byteLength === 0) {
-      giveUp(job, new Error("decrypted media was empty"), "permanent");
+      giveUp(job, new Error("decrypted media was empty"), "permanent", false, true);
       return;
     }
     if (maxBytes !== undefined && plaintext.byteLength > maxBytes) {
@@ -396,6 +405,7 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
         job,
         new Error(`${plaintext.byteLength} bytes exceeds the media backup cap of ${maxBytes}`),
         "permanent",
+        true,
         true,
       );
       return;
@@ -484,6 +494,35 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
     enabled,
     attach(next) {
       history = next;
+      if (!enabled) return;
+      try {
+        for (const row of next.listPendingMedia()) {
+          const kind = pendingKind(row.kind);
+          enqueue(
+            {
+              kind: "download",
+              key: "",
+              conversationId: row.conversationId,
+              messageId: row.messageId,
+              ...(row.messageTs ? { createdAt: row.messageTs } : {}),
+              file: {
+                index: row.ordinal,
+                mediaHashKey: row.mediaHashKey,
+                kind,
+                ...(row.filename ? { filename: row.filename } : {}),
+                ...(row.keyVersion ? { keyVersion: row.keyVersion } : {}),
+                ...(row.declaredBytes !== undefined ? { filesizeBytes: row.declaredBytes } : {}),
+              },
+              attempts: 0,
+              notBefore: 0,
+            },
+            row.ordinal,
+          );
+        }
+        kick();
+      } catch (error) {
+        log.warn(`Chat media backup could not resume pending downloads (${shortError(error)})`);
+      }
     },
     note(input) {
       if (!enabled) return;
@@ -493,12 +532,40 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
         if (!conversationId || !messageId) return;
         for (const file of input.files) {
           if (!file.mediaHashKey.trim() || file.index < 1) continue;
+          const resolved = messageIdFor(conversationId, messageId);
+          const state =
+            history?.mediaStatus(conversationId, resolved, file.index) ??
+            history?.mediaStatus(conversationId, messageId, file.index) ??
+            "none";
+          if (state === "saved" || state === "failed") continue;
+          const tooBig =
+            maxBytes !== undefined &&
+            file.filesizeBytes !== undefined &&
+            file.filesizeBytes > ciphertextCeiling(maxBytes);
+          history?.rememberPendingMedia({
+            conversationId,
+            messageId: resolved,
+            ordinal: file.index,
+            mediaHashKey: file.mediaHashKey,
+            kind: file.kind,
+            filename: file.filename,
+            keyVersion: file.keyVersion,
+            declaredBytes: file.filesizeBytes,
+            messageTs: input.createdAt,
+          });
+          if (tooBig) {
+            history?.markMediaFailed(conversationId, resolved, file.index);
+            log.warn(
+              `Chat media backup skipped conversation=${conversationId} message=${resolved} index=${file.index} (${file.filesizeBytes} bytes exceeds the media backup cap of ${maxBytes})`,
+            );
+            continue;
+          }
           enqueue(
             {
               kind: "download",
               key: "",
               conversationId,
-              messageId,
+              messageId: resolved,
               createdAt: input.createdAt,
               file,
               attempts: 0,
@@ -662,6 +729,13 @@ function isTooLarge(error: unknown): boolean {
   if ((error as { status?: unknown }).status === 413) return true;
   const message = error instanceof Error ? error.message : "";
   return /exceeds the media backup cap/i.test(message);
+}
+
+function pendingKind(value: string): ChatMediaKind {
+  if (value === "gif" || value === "video" || value === "audio" || value === "file" || value === "image") {
+    return value;
+  }
+  return "image";
 }
 
 function shortError(error: unknown): string {
