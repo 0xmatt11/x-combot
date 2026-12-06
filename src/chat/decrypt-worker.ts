@@ -192,6 +192,12 @@ class OffThreadCipher implements RuntimeChatCipher {
     return this.inner.encryptStream(plaintext, conversationKey);
   }
 
+  decryptStream(encrypted: Uint8Array, conversationKey: Uint8Array): Uint8Array {
+    const decrypt = this.inner.decryptStream;
+    if (!decrypt) throw new Error("This chat cipher cannot decrypt media.");
+    return decrypt.call(this.inner, encrypted, conversationKey);
+  }
+
   prepareMessageDelete(
     conversationId: string,
     sequenceIds: string[],

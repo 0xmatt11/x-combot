@@ -51,6 +51,12 @@ export interface DecryptedEvent {
    * `media` | `url` | `post` | `unifiedCard`). Media is not a link.
    */
   attachments?: unknown;
+  /** Conversation key version this message and its media were encrypted under. */
+  keyVersion?: string;
+  key_version?: string;
+  /** Media hash keys chat-xdk derives from attachments. */
+  mediaHashes?: { source?: string; mediaHashKey?: string; media_hash_key?: string }[];
+  media_hashes?: unknown;
   /**
    * Documented camelCase. chat-xdk 0.5 WASM leaves the tag as `change_type`
    * on the nested `change` object (`membersRemoved`, `membersAdded`).
@@ -200,6 +206,11 @@ export interface ChatCipher {
   encryptReply(conversationId: string, text: string, options?: EncryptReplyOptions): SendPayload;
   /** Streaming encrypt for Chat media (`encryptStream` / secretstream). */
   encryptStream(plaintext: Uint8Array, conversationKey: Uint8Array): Uint8Array;
+  /**
+   * Streaming decrypt for Chat media. Optional so test ciphers that only
+   * encrypt can omit it. chat-xdk 0.5.0 implements this.
+   */
+  decryptStream?(encrypted: Uint8Array, conversationKey: Uint8Array): Uint8Array;
   prepareMessageDelete(
     conversationId: string,
     sequenceIds: string[],
@@ -236,6 +247,7 @@ export interface RuntimeChatCipher {
   encryptMessage(conversationId: string, text: string, options?: EncryptMessageOptions): SendPayload;
   encryptReply(conversationId: string, text: string, options?: EncryptReplyOptions): SendPayload;
   encryptStream(plaintext: Uint8Array, conversationKey: Uint8Array): Uint8Array;
+  decryptStream?(encrypted: Uint8Array, conversationKey: Uint8Array): Uint8Array;
   prepareMessageDelete(
     conversationId: string,
     sequenceIds: string[],

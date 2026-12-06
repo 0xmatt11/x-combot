@@ -574,6 +574,52 @@ describe("Chat media upload", () => {
       num_parts: "2",
     });
   });
+
+  it("downloads ciphertext from GET /2/chat/media and surfaces a 429", async () => {
+    const ciphertext = new Uint8Array([1, 2, 3, 9]);
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL) => {
+        const path = new URL(String(url)).pathname;
+        calls.push(path);
+        if (path.endsWith("/toobig")) {
+          return new Response(ciphertext, {
+            status: 200,
+            headers: { "content-type": "application/octet-stream", "content-length": "4" },
+          });
+        }
+        if (calls.length === 1) {
+          return new Response(ciphertext, {
+            status: 200,
+            headers: { "content-type": "application/octet-stream" },
+          });
+        }
+        return new Response("slow", {
+          status: 429,
+          headers: { "retry-after": "3" },
+        });
+      }),
+    );
+    const live = new LiveXClient({
+      tokens: {
+        accessToken: "test-access-token",
+        expiresAtMs: Date.now() + 60 * 60 * 1000,
+      },
+    });
+    const bytes = await live.downloadChatMedia("g2029561975647150382", "hashInline");
+    expect(Array.from(bytes)).toEqual([1, 2, 3, 9]);
+    expect(calls[0]).toBe("/2/chat/media/g2029561975647150382/hashInline");
+    await expect(live.downloadChatMedia("111-222", "hashInline")).rejects.toMatchObject({
+      status: 429,
+      retryAfterMs: 3000,
+    });
+    expect(calls[1]).toBe("/2/chat/media/111:222/hashInline");
+    await expect(live.downloadChatMedia("g1", "hash/../x")).rejects.toThrow(/hash key/);
+    await expect(live.downloadChatMedia("g1", "toobig", { maxBytes: 2 })).rejects.toMatchObject({
+      status: 413,
+    });
+  });
 });
 
 describe("Activity subscription auth", () => {

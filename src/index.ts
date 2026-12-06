@@ -51,6 +51,7 @@ import {
   CHAT_HISTORY_PRUNE_INTERVAL_MS,
   chatHistoryHasRetentionLimit,
 } from "./bot/chat-history.js";
+import { createChatMediaBackup, defaultChatMediaRoot } from "./chat/media-backup.js";
 import { CHAT_WATERMARK_PREFIX, isChatGroupId } from "./chat/ids.js";
 import { resolveChatListen, type ChatListenPolicy } from "./chat/listen.js";
 import {
@@ -282,6 +283,22 @@ async function main(): Promise<void> {
   const chatService = await openChatService(env, client, store, botUserId, listen);
   if (!chatService) listen = { ...listen, enabled: false };
   const xClient: XClient = chatService ? new RoutedXClient(client, chatService) : client;
+  const mediaRoot = defaultChatMediaRoot(env.databasePath);
+  const mediaBackup = createChatMediaBackup({
+    rootDir: mediaRoot,
+    cwd: process.cwd(),
+    enabled: env.chatHistoryEnabled && env.chatMediaBackupEnabled && Boolean(chatService),
+    ...(env.chatMediaBackupMaxBytes !== undefined ? { maxBytes: env.chatMediaBackupMaxBytes } : {}),
+    download: (conversationId, mediaHashKey, maxBytes) =>
+      client.downloadChatMedia(conversationId, mediaHashKey, { maxBytes }),
+    decrypt: (conversationId, keyVersion, bytes) => {
+      if (!chatService) throw new Error("Chat is not open.");
+      return chatService.decryptChatMedia(conversationId, keyVersion, bytes);
+    },
+    hasKey: (conversationId, keyVersion) => chatService?.hasMediaKey(conversationId, keyVersion) ?? false,
+    rateLimitHoldMs: () => chatService?.publicKeyHealth().backoffMs ?? 0,
+  });
+  chatService?.setLocalMediaHandler((media) => mediaBackup.saveLocal(media));
 
   const health = new RuntimeHealth();
   const engine = new ModerationEngine(
@@ -340,6 +357,7 @@ async function main(): Promise<void> {
         maxDays: env.chatHistoryMaxDays,
         includeDeleted: env.chatHistoryIncludeDeleted,
       },
+      chatMediaBackup: mediaBackup,
     },
   );
   const historyLimited =
@@ -351,6 +369,17 @@ async function main(): Promise<void> {
     );
   } else {
     log.info("Chat history is off (CHAT_HISTORY_ENABLED=false). !ask reads X history directly.");
+  }
+  if (mediaBackup.enabled) {
+    const cap =
+      env.chatMediaBackupMaxBytes === undefined
+        ? "No size cap."
+        : `Files over ${env.chatMediaBackupMaxBytes} bytes are skipped.`;
+    log.info(
+      `Chat media backup is on under ${mediaRoot} (mode 0600). ${cap} Downloads run after the message is stored and wait out X rate limits.`,
+    );
+  } else if (!env.chatMediaBackupEnabled) {
+    log.info("Chat media backup is off (CHAT_MEDIA_BACKUP_ENABLED=false).");
   }
   const historyPrune = historyLimited
     ? setInterval(() => {

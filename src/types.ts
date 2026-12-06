@@ -269,6 +269,20 @@ export interface LinkSignals {
   statusIds: string[];
 }
 
+/** One inline Chat attachment. `index` starts at 1. */
+export type ChatMediaKind = "image" | "gif" | "video" | "audio" | "file";
+
+export interface ChatMediaRef {
+  index: number;
+  mediaHashKey: string;
+  kind: ChatMediaKind;
+  filename?: string;
+  /** Size named on the attachment, when the payload has one. */
+  filesizeBytes?: number;
+  /** Conversation key version this blob was encrypted under. */
+  keyVersion?: string;
+}
+
 export interface DmEvent {
   id: string;
   eventType: DmEventType;
@@ -329,6 +343,11 @@ export interface DmEvent {
    * Not the bytes. Absent when the message has no media attachment.
    */
   media?: string;
+  /**
+   * Inline Chat media on a decrypted message. Photos, video, audio, and files.
+   * The bytes are not on the event. `index` is 1-based and stable for this message.
+   */
+  mediaFiles?: ChatMediaRef[];
   /** `ParticipantsJoin` / `ParticipantsLeave`: add, join, or leave. */
   membershipKind?: MembershipKind;
   /**

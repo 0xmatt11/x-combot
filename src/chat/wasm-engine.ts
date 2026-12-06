@@ -75,6 +75,8 @@ export interface XdkLike {
     encodedEventSignature?: string;
   };
   encryptStream(plaintext: Uint8Array, conversationKey: Uint8Array): Uint8Array;
+  /** chat-xdk 0.5.0. Absent only on a test double. */
+  decryptStream?(encrypted: Uint8Array, conversationKey: Uint8Array): Uint8Array;
   prepareMessageDelete(params: {
     conversationId: string;
     sequenceIds: string[];
@@ -245,6 +247,12 @@ export function wrapCipher(inner: XdkLike, identity?: LoadedChatIdentity): ChatC
     },
     encryptStream(plaintext, conversationKey) {
       return inner.encryptStream(plaintext, conversationKey);
+    },
+    decryptStream(encrypted, conversationKey) {
+      if (!inner.decryptStream) {
+        throw new Error("This chat-xdk build cannot decrypt media.");
+      }
+      return inner.decryptStream(encrypted, conversationKey);
     },
     prepareMessageDelete(conversationId, sequenceIds, deleteForAll) {
       return inner.prepareMessageDelete({ conversationId, sequenceIds, deleteForAll });

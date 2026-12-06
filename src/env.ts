@@ -50,6 +50,18 @@ function optionalBool(name: string): boolean | undefined {
   throw new Error(`${name} must be true or false`);
 }
 
+/** A positive whole number. Unset stays unset. `0` is rejected. */
+function optionalPositiveInt(name: string): number | undefined {
+  const value = optional(name);
+  if (value === undefined) return undefined;
+  if (!/^\d+$/.test(value)) throw new Error(`${name} must be a positive whole number`);
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new Error(`${name} must be a positive whole number`);
+  }
+  return parsed;
+}
+
 function optionalNonNegativeInt(name: string): number | undefined {
   const value = optional(name);
   if (value === undefined) return undefined;
@@ -364,6 +376,16 @@ export interface Env {
    * Default true: those rows still count, text included.
    */
   chatHistoryIncludeDeleted: boolean;
+  /**
+   * Save decrypted Chat attachments under `data/chat-media` next to the database.
+   * Default on. Requires chat history. Not a chat command.
+   */
+  chatMediaBackupEnabled: boolean;
+  /**
+   * Largest plaintext attachment to keep, in bytes. Unset means no cap.
+   * Larger files are skipped.
+   */
+  chatMediaBackupMaxBytes?: number;
   /** Juicebox PIN. Used only when no local key file exists. Never commit this. */
   chatPin?: string;
   chatPollIntervalMs?: number;
@@ -549,6 +571,8 @@ export function loadEnv(requireOwner = true): Env {
     chatHistoryMaxMessages: optionalNonNegativeInt("CHAT_HISTORY_MAX_MESSAGES") ?? 0,
     chatHistoryMaxDays: optionalNonNegativeInt("CHAT_HISTORY_MAX_DAYS") ?? 0,
     chatHistoryIncludeDeleted: optionalBool("CHAT_HISTORY_INCLUDE_DELETED") ?? true,
+    chatMediaBackupEnabled: optionalBool("CHAT_MEDIA_BACKUP_ENABLED") ?? true,
+    chatMediaBackupMaxBytes: optionalPositiveInt("CHAT_MEDIA_BACKUP_MAX_BYTES"),
     chatPin: optional("CHAT_PIN"),
     chatPollIntervalMs: chatPollRaw ? Number(chatPollRaw) : undefined,
     dmPoll: optionalBool("DM_POLL"),

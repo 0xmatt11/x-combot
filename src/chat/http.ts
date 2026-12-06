@@ -60,6 +60,15 @@ export interface ChatHttp {
    */
   uploadChatMedia(conversationId: string, ciphertext: Uint8Array): Promise<string>;
   /**
+   * `GET /2/chat/media/{id}/{media_hash_key}`. Body is the encrypted blob.
+   * `maxBytes` refuses a larger body before it is kept.
+   */
+  downloadChatMedia?(
+    conversationId: string,
+    mediaHashKey: string,
+    options?: { maxBytes?: number },
+  ): Promise<Uint8Array>;
+  /**
    * Inbox list (`GET /2/chat/conversations`). Absent on fakes that do not discover groups.
    * Callers must keep only `g…` ids and must not treat a failure as fatal.
    */
