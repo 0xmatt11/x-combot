@@ -63,6 +63,7 @@ import {
   type ChatHistory,
   type ChatHistoryOptions,
 } from "./chat-history.js";
+import type { ChatMediaBackup } from "../chat/media-backup.js";
 import { fetchConversationTurns } from "../llm/history.js";
 import {
   buildRoastMessages,
@@ -546,6 +547,11 @@ export interface EngineDeps {
    * (on, no retention cap, deleted rows included in LLM context).
    */
   chatHistory?: ChatHistoryOptions;
+  /**
+   * Saves decrypted Chat attachments under `data/chat-media`.
+   * Absent in tests. Downloads never run on the message path.
+   */
+  chatMediaBackup?: ChatMediaBackup;
 }
 
 /**
@@ -702,6 +708,7 @@ export class ModerationEngine {
       if (captured && id) captured.push(id);
     });
     this.chatHistory = createChatHistory(store.db, deps.chatHistory ?? {});
+    this.deps.chatMediaBackup?.attach(this.chatHistory);
     if (this.chatHistory.enabled && this.chatHistory.hasRetentionLimit()) {
       this.chatHistory.prune();
     }
@@ -5840,6 +5847,7 @@ export class ModerationEngine {
     for (const event of page.events) {
       const counts = this.chatHistory.observe(event);
       added += counts.messages + counts.membership;
+      this.queueChatMedia(event);
     }
     const done = !page.nextToken;
     const saved = this.chatHistory.saveBackfillPage({
@@ -5859,6 +5867,32 @@ export class ModerationEngine {
     const label = displayName(event.sender ?? cached, event.senderId);
     this.chatHistory.observe(event, label);
     this.syncChatSequenceIndex(event);
+    this.queueChatMedia(event);
+  }
+
+  /**
+   * Queue attachment downloads after the history row exists.
+   * Returns immediately. A backup failure does not fail the message.
+   */
+  private queueChatMedia(event: DmEvent): void {
+    const backup = this.deps.chatMediaBackup;
+    if (!backup?.enabled || !this.chatHistory.enabled) return;
+    if (event.eventType !== "MessageCreate" || !event.mediaFiles?.length) return;
+    if (!event.conversationId || !event.id) return;
+    try {
+      const keys = [event.id, event.sequenceId, ...(event.aliasIds ?? [])].filter(
+        (key): key is string => Boolean(key && !key.startsWith("cipher:")),
+      );
+      const messageId = this.chatHistory.canonicalMessageId(event.conversationId, keys) ?? event.id;
+      backup.note({
+        conversationId: event.conversationId,
+        messageId,
+        createdAt: event.createdAt,
+        files: event.mediaFiles,
+      });
+    } catch {
+      log.warn("Chat media backup could not queue a message");
+    }
   }
 
   /**

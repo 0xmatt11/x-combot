@@ -38,6 +38,9 @@ the whole day. Relative ages: 30m, 12h, 7d, 2w. Text lines look like
 2026-10-09 13:54 ET  @handle: text
 Replies are "↳ reply to @handle". Deleted rows are tagged [deleted]. Edits are
 tagged [edited] and keep the previous body as (was: …).
+A saved attachment is tagged [image: data/chat-media/…], [video: …], [audio: …],
+[gif: …], or [file: …]. A message with no saved file keeps the short marker,
+such as [image].
 `;
 
 export type HistoryExportFormat = "txt" | "md" | "csv" | "json";
@@ -117,6 +120,7 @@ interface RenderedRow {
   edited: boolean;
   replyTo: string | null;
   media: string | null;
+  mediaFiles: { kind: string; path: string }[];
   messageId: string | null;
   sort: number;
 }
@@ -634,6 +638,7 @@ function loadTranscript(db: Database.Database, args: HistoryExportArgs): LoadedT
     membership = clipMembership(membership, messages, args.limit);
   }
   const replies = loadReplyIndex(db, people);
+  const mediaFiles = loadMediaFiles(db);
   const rendered: RenderedRow[] = [];
   for (const row of messages) {
     const sender = senderOf(row.sender_id, row.sender_label, people);
@@ -652,6 +657,7 @@ function loadTranscript(db: Database.Database, args: HistoryExportArgs): LoadedT
       edited: row.edited === 1,
       replyTo: row.reply_to_id ? (replies.get(`${row.conversation_id}\0${row.reply_to_id}`) ?? "someone") : null,
       media: row.media?.trim() ? row.media.trim() : null,
+      mediaFiles: mediaFiles.get(`${row.conversation_id}\0${row.message_id}`) ?? [],
       messageId: row.message_id,
       sort: row.id,
     });
@@ -673,6 +679,7 @@ function loadTranscript(db: Database.Database, args: HistoryExportArgs): LoadedT
       edited: false,
       replyTo: null,
       media: null,
+      mediaFiles: [],
       messageId: null,
       sort: row.id,
     });
@@ -1073,6 +1080,39 @@ function oneLine(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
+function mediaTags(row: RenderedRow): string[] {
+  if (row.mediaFiles.length > 0) {
+    return row.mediaFiles.map((file) => `[${oneLine(file.kind)}: ${oneLine(file.path)}]`);
+  }
+  if (row.media) return [`[${oneLine(row.media)}]`];
+  return [];
+}
+
+/**
+ * Saved paths from `chat_history_media`. A database from before that table
+ * exists is exported without them. This connection is read-only and does not
+ * create the table.
+ */
+function loadMediaFiles(db: Database.Database): Map<string, { kind: string; path: string }[]> {
+  const index = new Map<string, { kind: string; path: string }[]>();
+  if (!tableExists(db, "chat_history_media")) return index;
+  const rows = db
+    .prepare(
+      `SELECT conversation_id, message_id, kind, path
+       FROM chat_history_media
+       WHERE path IS NOT NULL AND path != ''
+       ORDER BY ordinal ASC`,
+    )
+    .all() as { conversation_id: string; message_id: string; kind: string; path: string }[];
+  for (const row of rows) {
+    const key = `${row.conversation_id}\0${row.message_id}`;
+    const list = index.get(key) ?? [];
+    list.push({ kind: row.kind, path: row.path });
+    index.set(key, list);
+  }
+  return index;
+}
+
 function messageBody(row: RenderedRow): string {
   const parts: string[] = [];
   if (row.replyTo) parts.push(`↳ reply to ${row.replyTo}`);
@@ -1080,7 +1120,7 @@ function messageBody(row: RenderedRow): string {
   if (row.edited) parts.push("[edited]");
   const text = oneLine(row.text);
   if (text) parts.push(text);
-  if (row.media) parts.push(`[${oneLine(row.media)}]`);
+  parts.push(...mediaTags(row));
   if (row.originalText) parts.push(`(was: ${oneLine(row.originalText)})`);
   return parts.join(" ");
 }
@@ -1135,7 +1175,7 @@ function renderCsv(rows: RenderedRow[]): string {
     const kind = row.kind === "message" ? "message" : (row.membershipKind ?? "membership");
     const tags = [row.deleted ? "deleted" : "", row.edited ? "edited" : ""].filter(Boolean).join("|");
     lines.push(
-      [row.tsEt, row.conversationId, kind, row.sender, row.text, tags, row.originalText ?? "", row.replyTo ?? "", row.media ?? ""]
+      [row.tsEt, row.conversationId, kind, row.sender, row.text, tags, row.originalText ?? "", row.replyTo ?? "", mediaTags(row).join(" ") || row.media || ""]
         .map(csvField)
         .join(","),
     );
@@ -1163,6 +1203,9 @@ function jsonBody(rows: RenderedRow[], members: boolean): Record<string, unknown
       edited: row.edited,
       reply_to: row.replyTo,
       media: row.media,
+      ...(row.mediaFiles.length > 0
+        ? { media_files: row.mediaFiles.map((file) => ({ kind: file.kind, path: file.path })) }
+        : {}),
     }));
   if (!members) return { messages };
   const membership = rows

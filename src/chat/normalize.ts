@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { chatLinkSignals } from "../bot/linkroast.js";
-import type { DmEvent, Mention, ReplyTarget } from "../types.js";
+import type { ChatMediaKind, ChatMediaRef, DmEvent, Mention, ReplyTarget } from "../types.js";
 import type { DecryptedEvent } from "./cipher.js";
 import type { RawChatEvent } from "./http.js";
 
@@ -110,7 +110,8 @@ export function chatEventToDm(
     const kind = canonicalToken(messageKind(decrypted));
     const text = typeof decrypted.content?.text === "string" ? decrypted.content.text : undefined;
     const linkSignals = chatLinkSignals(decrypted);
-    const media = mediaMarker(decrypted);
+    const mediaFiles = readInboundMedia(decrypted);
+    const media = mediaMarkerFrom(mediaFiles);
     // Media is usually contentType "text" plus an attachment. Some payloads
     // use "media" / "unknown". A photo with no caption is still a message.
     const textLike = !kind || kind === "text" || kind === "unknown" || kind === "media" || kind === "attachment";
@@ -132,6 +133,7 @@ export function chatEventToDm(
       sequenceId,
       ...rawFields,
       ...(media ? { media } : {}),
+      ...(mediaFiles.length > 0 ? { mediaFiles } : {}),
       ...(linkSignals ? { linkSignals } : {}),
       ...(raw.encoded_event ? { encodedEvent: raw.encoded_event } : {}),
       ...(replyToSenderId ? { replyToSenderId } : {}),
@@ -532,33 +534,82 @@ function firstIdList(sources: object[], keys: string[]): string[] {
   return [];
 }
 
-/** `media_type` omitted on an inline attachment is a photo. */
-function mediaMarker(event: DecryptedEvent): string | undefined {
-  const found = new Set<string>();
-  collectMedia(event.attachments, found, 0);
-  collectMedia(event.content?.attachments, found, 0);
-  if (found.size === 0) return undefined;
-  if (found.size === 1) return [...found][0];
+/** One kind stays that kind. A mix is the short marker `media`. */
+function mediaMarkerFrom(files: ChatMediaRef[]): string | undefined {
+  if (files.length === 0) return undefined;
+  const kinds = new Set(files.map((file) => file.kind));
+  if (kinds.size === 1) return [...kinds][0];
   return "media";
 }
 
-function collectMedia(value: unknown, found: Set<string>, depth: number): void {
-  if (depth > 4 || value == null) return;
-  if (Array.isArray(value)) {
-    for (const item of value) collectMedia(item, found, depth + 1);
-    return;
+/**
+ * Inline media on a decrypted message, in attachment order.
+ * The same hash on both the event and `content` is one file.
+ * A hash that only appears in `mediaHashes` is kept as an image.
+ */
+export function readInboundMedia(event: DecryptedEvent): ChatMediaRef[] {
+  const found: Array<Omit<ChatMediaRef, "index" | "keyVersion">> = [];
+  const seen = new Set<string>();
+  const take = (value: unknown, depth: number): void => {
+    if (depth > 4 || value == null) return;
+    if (Array.isArray(value)) {
+      for (const item of value) take(item, depth + 1);
+      return;
+    }
+    if (typeof value !== "object") return;
+    const record = value as Record<string, unknown>;
+    const parsed = parseMediaAttachment(record);
+    if (parsed && !seen.has(parsed.mediaHashKey)) {
+      seen.add(parsed.mediaHashKey);
+      found.push(parsed);
+    }
+    for (const key of ["media", "attachment", "attachments"]) {
+      if (key in record) take(record[key], depth + 1);
+    }
+  };
+  take(event.attachments, 0);
+  take(event.content?.attachments, 0);
+  const hashes = event.mediaHashes ?? event.media_hashes;
+  if (Array.isArray(hashes)) {
+    for (const item of hashes) {
+      if (!item || typeof item !== "object") continue;
+      const hash = readString(item, "mediaHashKey", "media_hash_key");
+      if (!hash || seen.has(hash)) continue;
+      seen.add(hash);
+      found.push({ mediaHashKey: hash, kind: "image" });
+    }
   }
-  if (typeof value !== "object") return;
-  const record = value as Record<string, unknown>;
-  const marker = markerForAttachment(record);
-  if (marker) found.add(marker);
-  for (const key of ["media", "attachment", "attachments"]) {
-    if (key in record) collectMedia(record[key], found, depth + 1);
-  }
+  const keyVersion = readString(event, "keyVersion", "key_version");
+  return found.map((file, offset) => ({
+    ...file,
+    index: offset + 1,
+    ...(keyVersion ? { keyVersion } : {}),
+  }));
 }
 
-function markerForAttachment(record: Record<string, unknown>): string | undefined {
+function parseMediaAttachment(
+  record: Record<string, unknown>,
+): Omit<ChatMediaRef, "index" | "keyVersion"> | undefined {
+  const kind = attachmentMediaKind(record);
+  if (!kind) return undefined;
+  const mediaHashKey = readString(record, "mediaHashKey", "media_hash_key");
+  if (!mediaHashKey) return undefined;
+  const filename = readString(record, "filename", "file_name");
+  const filesizeBytes = readByteSize(record);
+  return {
+    mediaHashKey,
+    kind,
+    ...(filename ? { filename } : {}),
+    ...(filesizeBytes !== undefined ? { filesizeBytes } : {}),
+  };
+}
+
+/** `media_type` omitted on an inline attachment is a photo. SVG is stored as an image. */
+function attachmentMediaKind(record: Record<string, unknown>): ChatMediaKind | undefined {
   const kind = canonicalToken(readString(record, "attachmentType", "attachment_type"));
+  if (kind === "url" || kind === "post" || kind === "unifiedcard" || kind === "money" || kind === "jetfuel") {
+    return undefined;
+  }
   const mediaType = record.mediaType ?? record.media_type ?? record.type;
   const named = canonicalToken(typeof mediaType === "string" ? mediaType : undefined);
   const numeric = typeof mediaType === "number" ? mediaType : Number.NaN;
@@ -566,12 +617,21 @@ function markerForAttachment(record: Record<string, unknown>): string | undefine
   if (named === "video" || numeric === 3) return "video";
   if (named === "audio" || numeric === 4) return "audio";
   if (named === "file" || numeric === 5) return "file";
-  if (named === "svg" || numeric === 6) return "image";
-  if (named === "image" || numeric === 1) return "image";
+  if (named === "svg" || numeric === 6 || named === "image" || numeric === 1) return "image";
   const hasMedia =
     kind === "media" ||
     typeof record.mediaHashKey === "string" ||
     typeof record.media_hash_key === "string";
   if (hasMedia) return "image";
+  return undefined;
+}
+
+function readByteSize(record: Record<string, unknown>): number | undefined {
+  for (const key of ["filesizeBytes", "filesize_bytes", "file_size"]) {
+    const value = record[key];
+    const parsed = typeof value === "number" ? value : typeof value === "string" ? Number(value) : Number.NaN;
+    if (!Number.isFinite(parsed) || parsed < 0) continue;
+    return Math.floor(parsed);
+  }
   return undefined;
 }

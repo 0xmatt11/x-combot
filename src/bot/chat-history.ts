@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type Database from "better-sqlite3";
+import { unlinkStoredChatMedia } from "../chat/media-backup.js";
 import { log } from "../log.js";
 import type { ChatTurn } from "../llm/context.js";
 import { displayName } from "../x/client.js";
@@ -194,6 +195,22 @@ export function ensureChatHistorySchema(db: Database.Database): { fts: boolean }
       stored INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS chat_history_media (
+      id INTEGER PRIMARY KEY,
+      conversation_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      ordinal INTEGER NOT NULL,
+      media_hash_key TEXT,
+      kind TEXT NOT NULL,
+      path TEXT NOT NULL,
+      bytes INTEGER,
+      created_at TEXT NOT NULL,
+      UNIQUE (conversation_id, message_id, ordinal)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chat_history_media_message
+      ON chat_history_media (conversation_id, message_id);
   `);
   ensureColumn(db, "chat_history_messages", "raw_sequence_id", "TEXT");
   const fts = ensureFts(db);
@@ -577,6 +594,36 @@ export class ChatHistory {
       .run(nowIso, conversationId);
   }
 
+  /**
+   * Drop media rows whose message was just pruned, and delete those files.
+   * A path outside a `chat-media` directory is left on disk.
+   */
+  private sweepOrphanMedia(): void {
+    if (!mediaTable(this.db)) return;
+    const orphans = this.db
+      .prepare(
+        `SELECT path FROM chat_history_media
+         WHERE NOT EXISTS (
+           SELECT 1 FROM chat_history_messages m
+           WHERE m.conversation_id = chat_history_media.conversation_id
+             AND m.message_id = chat_history_media.message_id
+         )`,
+      )
+      .all() as { path: string }[];
+    if (orphans.length === 0) return;
+    this.db
+      .prepare(
+        `DELETE FROM chat_history_media
+         WHERE NOT EXISTS (
+           SELECT 1 FROM chat_history_messages m
+           WHERE m.conversation_id = chat_history_media.conversation_id
+             AND m.message_id = chat_history_media.message_id
+         )`,
+      )
+      .run();
+    for (const row of orphans) unlinkStoredChatMedia(row.path);
+  }
+
   /** True when a positive message or age cap will drop rows. */
   hasRetentionLimit(): boolean {
     return chatHistoryHasRetentionLimit(this.maxMessages, this.maxDays);
@@ -641,12 +688,83 @@ export class ChatHistory {
         .run();
     });
     run();
+    this.sweepOrphanMedia();
     if (this.fts && (messages > 0 || membership > 0)) this.rebuildFts();
     return { messages, membership };
   }
 
   usesFts(): boolean {
     return this.fts;
+  }
+
+  /** Message id of the history row these aliases already belong to. */
+  canonicalMessageId(conversationId: string, keys: readonly string[]): string | undefined {
+    if (!this.enabled) return undefined;
+    const row = this.findRow(conversationId, keys.filter((key) => key.trim().length > 0));
+    return row?.message_id;
+  }
+
+  /** True when this attachment already has a saved path. */
+  mediaRecorded(conversationId: string, messageId: string, ordinal: number): boolean {
+    if (!this.enabled || !mediaTable(this.db)) return false;
+    const row = this.db
+      .prepare(
+        `SELECT path FROM chat_history_media
+         WHERE conversation_id = ? AND message_id = ? AND ordinal = ?`,
+      )
+      .get(conversationId, messageId, ordinal) as { path?: string } | undefined;
+    return Boolean(row?.path);
+  }
+
+  /** Paths saved for one message, in attachment order. */
+  mediaForMessage(
+    conversationId: string,
+    messageId: string,
+  ): { ordinal: number; kind: string; path: string }[] {
+    if (!this.enabled || !mediaTable(this.db)) return [];
+    return this.db
+      .prepare(
+        `SELECT ordinal, kind, path FROM chat_history_media
+         WHERE conversation_id = ? AND message_id = ? AND path != ''
+         ORDER BY ordinal ASC`,
+      )
+      .all(conversationId, messageId) as { ordinal: number; kind: string; path: string }[];
+  }
+
+  /**
+   * Remember a file that is already on disk. A second insert for the same
+   * message and ordinal is ignored, so a poll re-pull does not replace the path.
+   */
+  rememberMedia(input: {
+    conversationId: string;
+    messageId: string;
+    ordinal: number;
+    mediaHashKey?: string;
+    kind: string;
+    path: string;
+    bytes?: number;
+  }): void {
+    if (!this.enabled) return;
+    ensureChatHistorySchema(this.db);
+    const pathText = input.path.trim();
+    if (!input.conversationId || !input.messageId || !pathText || input.ordinal < 1) return;
+    this.db
+      .prepare(
+        `INSERT INTO chat_history_media (
+           conversation_id, message_id, ordinal, media_hash_key, kind, path, bytes, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(conversation_id, message_id, ordinal) DO NOTHING`,
+      )
+      .run(
+        input.conversationId,
+        input.messageId,
+        input.ordinal,
+        input.mediaHashKey?.trim() || null,
+        input.kind,
+        pathText,
+        input.bytes ?? null,
+        new Date().toISOString(),
+      );
   }
 
   listMessages(conversationId: string): ChatHistoryMessageRow[] {
@@ -1247,6 +1365,13 @@ function readWaitMs(error: unknown): number {
 function normalizeCap(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
   return Math.floor(value);
+}
+
+function mediaTable(db: Database.Database): boolean {
+  const row = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_history_media'")
+    .get();
+  return Boolean(row);
 }
 
 function ftsPresent(db: Database.Database): boolean {

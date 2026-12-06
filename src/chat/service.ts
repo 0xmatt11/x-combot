@@ -8,6 +8,11 @@ import {
 } from "../x/image-attachments.js";
 import { log } from "../log.js";
 import {
+  ChatMediaKeyMissingError,
+  chatMediaKindFromType,
+  type LocalChatMedia,
+} from "./media-backup.js";
+import {
   CHAT_INACCESSIBLE_BACKOFF_MS,
   ChatConversationInaccessibleError,
   isConversationInaccessibleError,
@@ -173,6 +178,11 @@ export interface ChatServiceOptions {
   ownerId?: string;
   /** `ADMIN_IDS`. Per-group admins are read from the store. */
   globalAdminIds?: readonly string[];
+  /**
+   * Plaintext the bot just attached. Called after X accepts the send.
+   * Must not throw; media backup records the file without a download.
+   */
+  onLocalMedia?: (media: LocalChatMedia) => void;
 }
 
 interface DecryptBatch {
@@ -287,6 +297,7 @@ export class ChatService {
   private readonly emptyRemoteKeyTtlMs: number;
   private readonly decryptRefreshMinMs: number;
   private readonly missingKeyAttemptLimit: number;
+  private localMedia?: (media: LocalChatMedia) => void;
 
   /**
    * In-memory public_keys / decrypt cache. Does not fetch and does not read disk.
@@ -315,6 +326,41 @@ export class ChatService {
       fetchesOk: this.publicKeyFetchesOk,
       fetchesFailed: this.publicKeyFetchesFailed,
     };
+  }
+
+  /** Replace the outbound-media hook. Production sets this once the backup exists. */
+  setLocalMediaHandler(handler: ((media: LocalChatMedia) => void) | undefined): void {
+    this.localMedia = handler;
+  }
+
+  /**
+   * True when this process can decrypt media for the conversation.
+   * A named version must be that version. An omitted version means any cached key.
+   */
+  hasMediaKey(conversationId: string, keyVersion?: string): boolean {
+    const ring = this.conversationKeys.get(conversationId);
+    if (!ring || ring.size === 0) return false;
+    const version = keyVersion?.trim();
+    if (!version) return true;
+    return ring.has(version);
+  }
+
+  /**
+   * Decrypt one downloaded Chat attachment with the conversation key it names.
+   * chat-xdk 0.5.0 `decryptStream` opens bytes this process sealed with `encryptStream`.
+   */
+  decryptChatMedia(
+    conversationId: string,
+    keyVersion: string | undefined,
+    ciphertext: Uint8Array,
+  ): Uint8Array {
+    const decrypt = this.cipher.decryptStream;
+    if (!decrypt) throw new Error("Chat cipher cannot decrypt media.");
+    const ring = this.conversationKeys.get(conversationId);
+    const version = keyVersion?.trim();
+    const key = version ? ring?.get(version) : this.latestConversationKey(conversationId)?.key;
+    if (!key || key.byteLength === 0) throw new ChatMediaKeyMissingError();
+    return decrypt.call(this.cipher, ciphertext, key);
   }
 
   /** How long delete calls stay blocked after a 429/402. Zero when X can be called. */
@@ -375,6 +421,7 @@ export class ChatService {
     this.publicKeySummaryIntervalMs = resolvePublicKeySummaryIntervalMs(options?.publicKeySummaryIntervalMs);
     this.ownerId = options?.ownerId?.trim() ?? "";
     this.globalAdminIds = options?.globalAdminIds ?? [];
+    this.localMedia = options?.onLocalMedia;
     this.nextPublicKeySummaryAt = this.now() + this.publicKeySummaryIntervalMs;
     if (this.remoteKeyCachePath) this.hydrateRemoteKeyCache();
     this.armPublicKeySummary();
@@ -605,7 +652,7 @@ export class ChatService {
         `No conversation key cached for ${conversationId}. The bot must decrypt a KeyChange before sending Chat media.`,
       );
     }
-    const prepared: ChatMediaAttachment[] = [];
+    const prepared: { attachment: ChatMediaAttachment; bytes: Uint8Array }[] = [];
     let uploadLimited: SendImagesResult["rateLimited"];
     let index = 0;
     const numberNames = images.length > 1;
@@ -623,11 +670,14 @@ export class ChatService {
           }
           const mediaHashKey = await this.http.uploadChatMedia(conversationId, ciphertext);
           return {
-            mediaHashKey,
-            width: inspected.width,
-            height: inspected.height,
-            filesizeBytes: bytes.byteLength,
-            filename: numberNames ? numberedChatFilename(inspected.filename, index) : inspected.filename,
+            bytes,
+            attachment: {
+              mediaHashKey,
+              width: inspected.width,
+              height: inspected.height,
+              filesizeBytes: bytes.byteLength,
+              filename: numberNames ? numberedChatFilename(inspected.filename, index) : inspected.filename,
+            },
           };
         },
         options?.substitute,
@@ -643,21 +693,33 @@ export class ChatService {
       items: prepared,
       perMessage: CHAT_IMAGES_PER_MESSAGE,
       splitOn: imageBatchShouldSplit,
-      send: (batch) =>
-        this.postOutbound(
+      send: async (batch) => {
+        const sent = await this.postOutbound(
           conversationId,
           caption?.text ?? "",
           caption,
           {
             conversationKey: latest.key,
             conversationKeyVersion: latest.version,
-            attachments: [...batch],
+            attachments: batch.map((item) => item.attachment),
           },
           (error) => {
             const message = error instanceof Error ? error.message : String(error);
             return new Error(`Cannot encrypt a Chat image in ${conversationId}: ${message}`);
           },
-        ),
+        );
+        this.emitLocalMedia({
+          conversationId,
+          messageId: sent.dmEventId,
+          files: batch.map((item) => ({
+            bytes: item.bytes,
+            kind: "image",
+            filename: item.attachment.filename,
+            mediaHashKey: item.attachment.mediaHashKey,
+          })),
+        });
+        return sent;
+      },
     });
     if (uploadLimited && !delivered.rateLimited) delivered.rateLimited = uploadLimited;
     return delivered;
@@ -851,7 +913,7 @@ export class ChatService {
     }
     const mediaHashKey = await this.http.uploadChatMedia(conversationId, ciphertext);
     const label = mediaLabel(attachment.mediaType);
-    return this.postOutbound(
+    const sent = await this.postOutbound(
       conversationId,
       caption?.text ?? "",
       caption,
@@ -875,6 +937,31 @@ export class ChatService {
         return new Error(`Cannot encrypt a Chat ${label} in ${conversationId}: ${message}`);
       },
     );
+    this.emitLocalMedia({
+      conversationId,
+      messageId: sent.dmEventId,
+      files: [
+        {
+          bytes,
+          kind: chatMediaKindFromType(attachment.mediaType),
+          filename: attachment.filename,
+          mediaHashKey,
+        },
+      ],
+    });
+    return sent;
+  }
+
+  /** Hand plaintext the bot already has to the backup. Never fails the send. */
+  private emitLocalMedia(media: LocalChatMedia): void {
+    const handler = this.localMedia;
+    if (!handler || !media.messageId.trim() || media.files.length === 0) return;
+    try {
+      handler(media);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log.warn(`Chat media backup could not store an outbound file (${message.slice(0, 180)})`);
+    }
   }
 
   async deleteEvent(eventId: string, hint?: DeleteHint): Promise<DeleteResult> {

@@ -628,6 +628,28 @@ export class LiveXClient implements XClient {
     return mediaHashKey;
   }
 
+  /**
+   * Encrypted Chat media download.
+   * `GET /2/chat/media/{conversation_id}/{media_hash_key}` returns the ciphertext
+   * (`application/octet-stream`). Decrypt with the conversation key (`decryptStream`).
+   * A 429 or 402 throws with `retryAfterMs`, same as the other Chat reads.
+   */
+  async downloadChatMedia(
+    conversationId: string,
+    mediaHashKey: string,
+    options?: { maxBytes?: number },
+  ): Promise<Uint8Array> {
+    const hash = mediaHashKey.trim();
+    if (!/^[A-Za-z0-9]{1,80}$/.test(hash)) {
+      throw new Error("Chat media hash key is not a token this client will request.");
+    }
+    const conversation = chatMediaConversationId(conversationId);
+    if (!/^[A-Za-z0-9:_-]{1,80}$/.test(conversation)) {
+      throw new Error("Chat media conversation id is not a token this client will request.");
+    }
+    return this.requestBytes(`/2/chat/media/${conversation}/${hash}`, options?.maxBytes);
+  }
+
   async sendChatMessage(
     conversationId: string,
     body: Record<string, string>,
@@ -746,6 +768,40 @@ export class LiveXClient implements XClient {
       throw error;
     }
     return body as T;
+  }
+
+  /**
+   * GET a binary body. Same auth and 429/402 handling as {@link request}.
+   * Does not parse JSON and does not log the bytes.
+   */
+  private async requestBytes(pathname: string, maxBytes?: number, retryAuth = true): Promise<Uint8Array> {
+    await this.ensureFreshToken();
+    const url = new URL(pathname, API_BASE);
+    const response = await fetch(url, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${this.tokens.accessToken}` },
+    });
+    if (response.status === 401 && retryAuth) {
+      await response.body?.cancel().catch(() => undefined);
+      await this.refreshAccessToken();
+      return this.requestBytes(pathname, maxBytes, false);
+    }
+    if (response.status === 429 || response.status === 402) {
+      await response.body?.cancel().catch(() => undefined);
+      const error = new Error("rate limit") as ApiError;
+      error.status = response.status;
+      applyRateLimit(error, response);
+      throw error;
+    }
+    if (!response.ok) {
+      const text = await response.text();
+      const error = new Error(
+        `X API GET ${pathname} -> ${response.status}: ${text.slice(0, 500)}`,
+      ) as ApiError;
+      error.status = response.status;
+      throw error;
+    }
+    return readLimitedBytes(response, maxBytes);
   }
 
   private async ensureFreshToken(): Promise<void> {
@@ -973,6 +1029,64 @@ export function normalizeClassicDmEvent(raw: RawDmEvent, users: Map<string, XUse
     mentions,
     ...(linkSignals ? { linkSignals } : {}),
   };
+}
+
+/**
+ * Read a response body, stopping once it passes `maxBytes`.
+ * A declared Content-Length over the cap is refused before the body is kept.
+ */
+async function readLimitedBytes(response: Response, maxBytes: number | undefined): Promise<Uint8Array> {
+  const declared = contentLengthOf(response);
+  if (maxBytes !== undefined && declared !== undefined && declared > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw mediaCapError(declared, maxBytes);
+  }
+  if (maxBytes === undefined || !response.body) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (maxBytes !== undefined && bytes.byteLength > maxBytes) throw mediaCapError(bytes.byteLength, maxBytes);
+    return bytes;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw mediaCapError(total, maxBytes);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+function contentLengthOf(response: Response): number | undefined {
+  const header = response.headers.get("content-length");
+  if (!header) return undefined;
+  const parsed = Number(header);
+  if (!Number.isFinite(parsed) || parsed < 0) return undefined;
+  return parsed;
+}
+
+function mediaCapError(bytes: number, cap: number): ApiError {
+  const error = new Error(
+    `Chat media is ${bytes} bytes and exceeds the media backup cap of ${cap}.`,
+  ) as ApiError;
+  error.status = 413;
+  return error;
 }
 
 /**
