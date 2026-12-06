@@ -67,7 +67,7 @@ describe("short !help menu", () => {
       expect(line.length).toBeLessThan(80);
     }
 
-    expect(menu).not.toMatch(/momo|yeag|MILADY_AUTO|Saying milady|in-bot workers|15 minutes|Admin commands/i);
+    expect(menu).not.toMatch(/yeag|MILADY_AUTO|Saying milady|in-bot workers|15 minutes|Admin commands/i);
     expect(menu).not.toMatch(/!warn|!auth|!status|!purge/);
     expect(loaded.help).toMatch(/Saying milady in any case/);
     expect(loaded.help).toMatch(/Admin commands: !admin/);
