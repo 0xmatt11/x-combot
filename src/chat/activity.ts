@@ -257,6 +257,16 @@ export class ChatActivityIntake {
         );
         return;
       }
+      // Decrypt throws on a stored not-a-participant skip before it calls X,
+      // and onSeen (which clears that skip) only runs after decrypt returns.
+      // Recheck membership first so a re-add is handled on this push. A group
+      // that is still inaccessible stays on the poll backoff.
+      if (!(await this.chat.considerConversationSighting(parsed.conversationId))) {
+        log.debug(
+          `Activity chat.received left ${parsed.conversationId} skipped; a recent access check still says this account is not a participant.`,
+        );
+        return;
+      }
       const events = await this.chat.ingestActivity({
         conversationId: parsed.conversationId,
         raw: parsed.raw,
@@ -285,7 +295,8 @@ export class ChatActivityIntake {
     }
     if (parsed?.eventType === "chat.sent") {
       if (!acceptsChatGroup(this.policy, parsed.conversationId)) return;
-      await this.rememberSentSequence(parsed);
+      const reachable = await this.chat.considerConversationSighting(parsed.conversationId);
+      await this.rememberSentSequence(parsed, reachable);
       return;
     }
 
@@ -303,7 +314,7 @@ export class ChatActivityIntake {
    * A sequence id on the payload, or on the decrypted event, is stored
    * against the client message id so `!purge` can delete that reply.
    */
-  private async rememberSentSequence(parsed: ParsedActivityChat): Promise<void> {
+  private async rememberSentSequence(parsed: ParsedActivityChat, reachable: boolean): Promise<void> {
     const ids: string[] = [];
     const push = (value: string | undefined) => {
       const trimmed = value?.trim();
@@ -320,7 +331,7 @@ export class ChatActivityIntake {
     // payload avoids a false key-rotation warning when our own echo will not decrypt.
     const needsDecrypt =
       Boolean(parsed.raw.encoded_event) && (!sequenceId || !parsed.clientMessageId);
-    if (needsDecrypt && parsed.raw.encoded_event) {
+    if (reachable && needsDecrypt && parsed.raw.encoded_event) {
       try {
         const events = await this.chat.ingestActivity({
           conversationId: parsed.conversationId,

@@ -7,6 +7,14 @@
 /** How long a not-a-participant conversation stays off the poll rotation. */
 export const CHAT_INACCESSIBLE_BACKOFF_MS = 6 * 60 * 60 * 1000;
 
+/**
+ * After an Activity sighting rechecks a skipped group and X still returns
+ * not-a-participant, further pushes wait this long before another member read.
+ * The catch-up poll keeps {@link CHAT_INACCESSIBLE_BACKOFF_MS}. A poll 404 does
+ * not start this window, so the next Activity event rechecks immediately.
+ */
+export const CHAT_INACCESSIBLE_RECHECK_MS = 60 * 1000;
+
 export class ChatConversationInaccessibleError extends Error {
   readonly status = 404;
   readonly conversationId: string;

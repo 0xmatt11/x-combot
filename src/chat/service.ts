@@ -14,6 +14,7 @@ import {
 } from "./media-backup.js";
 import {
   CHAT_INACCESSIBLE_BACKOFF_MS,
+  CHAT_INACCESSIBLE_RECHECK_MS,
   ChatConversationInaccessibleError,
   isConversationInaccessibleError,
   isNotAMemberError,
@@ -236,6 +237,14 @@ export class ChatService {
   private readonly membersByConversation = new Map<string, string[]>();
   /** After a 404 not-a-participant / conversation-not-found, skip until this time. */
   private readonly inaccessibleUntil = new Map<string, number>();
+  /**
+   * Earliest `now()` an Activity sighting may call X again after a recheck
+   * confirmed this conversation is still inaccessible. A poll 404 does not
+   * set this, so the next push rechecks at once.
+   */
+  private readonly sightingNotBefore = new Map<string, number>();
+  /** In-flight Activity membership rechecks. A burst of pushes shares one GET. */
+  private readonly sightingRecheck = new Map<string, Promise<boolean>>();
   private readonly bindingWarned = new Set<string>();
   private readonly tokens = new Map<string, string>();
   /** Key-change blobs whose decrypt did not report an error. Failures are retried. */
@@ -382,9 +391,68 @@ export class ChatService {
     return true;
   }
 
-  /** Inbox discovery or Activity saw this group again, so it may be joinable. */
+  /** Inbox discovery or a non-ciphertext Activity signal saw this group again. */
   clearConversationInaccessible(conversationId: string): void {
     this.inaccessibleUntil.delete(conversationId);
+    this.sightingNotBefore.delete(conversationId);
+  }
+
+  /**
+   * Activity named this conversation.
+   * A group with no skip marker is unchanged.
+   * A skipped group gets one member read when the recheck window has elapsed.
+   * True means the caller should decrypt this event. False means X still says
+   * this account is not a participant, or a recent check failed and its backoff
+   * has not elapsed. No further Chat call is made in that case.
+   */
+  async considerConversationSighting(conversationId: string): Promise<boolean> {
+    if (!this.isConversationInaccessible(conversationId)) return true;
+    const notBefore = this.sightingNotBefore.get(conversationId) ?? 0;
+    if (this.now() < notBefore) return false;
+    const existing = this.sightingRecheck.get(conversationId);
+    if (existing) return existing;
+    const pending = this.runSightingRecheck(conversationId);
+    this.sightingRecheck.set(conversationId, pending);
+    try {
+      return await pending;
+    } finally {
+      if (this.sightingRecheck.get(conversationId) === pending) {
+        this.sightingRecheck.delete(conversationId);
+      }
+    }
+  }
+
+  private async runSightingRecheck(conversationId: string): Promise<boolean> {
+    try {
+      const ids = await this.http.getMemberIds(conversationId);
+      this.membersByConversation.set(conversationId, ids);
+      this.membersLoaded.delete(conversationId);
+      this.clearConversationInaccessible(conversationId);
+      log.info(
+        `Chat group ${conversationId} is reachable again; an Activity event cleared the not-a-participant skip.`,
+      );
+      return true;
+    } catch (error) {
+      const wait = rateLimitWaitMs(error);
+      if (wait !== undefined) {
+        this.sightingNotBefore.set(conversationId, this.now() + wait);
+        log.warn(
+          `Activity access check for ${conversationId} was rate limited; next check in ${wait}ms.`,
+        );
+        return false;
+      }
+      if (this.noteInaccessible(conversationId, error)) {
+        this.sightingNotBefore.set(conversationId, this.now() + CHAT_INACCESSIBLE_RECHECK_MS);
+        const seconds = Math.max(1, Math.round(CHAT_INACCESSIBLE_RECHECK_MS / 1000));
+        log.info(
+          `Activity rechecked Chat group ${conversationId}; this account is still not a participant. Next access check in ${seconds}s.`,
+        );
+        return false;
+      }
+      this.sightingNotBefore.set(conversationId, this.now() + CHAT_INACCESSIBLE_RECHECK_MS);
+      log.warn(`Activity access check failed for ${conversationId}`, error);
+      return false;
+    }
   }
 
   private noteInaccessible(conversationId: string, error: unknown): boolean {
@@ -394,7 +462,7 @@ export class ChatService {
     if (!already) {
       const hours = Math.max(1, Math.round(CHAT_INACCESSIBLE_BACKOFF_MS / 3_600_000));
       log.warn(
-        `Skipping Chat group ${conversationId}; this account is not a participant or the conversation was not found. Retrying in ${hours}h, or sooner if the group is seen again.`,
+        `Skipping Chat group ${conversationId}; this account is not a participant or the conversation was not found. Retrying in ${hours}h, or sooner when Activity delivers an event or the inbox lists the group again.`,
       );
     }
     return true;
@@ -1759,6 +1827,8 @@ export class ChatService {
   }
 
   private async ensureMemberKeys(conversationId: string): Promise<boolean> {
+    // Activity calls considerConversationSighting before decrypt. This throw
+    // keeps a skipped group off the poll and off any decrypt that did not just recheck.
     if (this.isConversationInaccessible(conversationId)) {
       throw new ChatConversationInaccessibleError(conversationId);
     }
@@ -2764,6 +2834,7 @@ function rateLimitWaitMs(error: unknown): number | undefined {
 export type { RemotePublicKey };
 export {
   CHAT_INACCESSIBLE_BACKOFF_MS,
+  CHAT_INACCESSIBLE_RECHECK_MS,
   ChatConversationInaccessibleError,
   isConversationInaccessibleError,
 } from "./inaccessible.js";
