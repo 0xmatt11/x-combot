@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ModerationEngine } from "../src/bot/engine.js";
+import { ChatActivityIntake } from "../src/chat/activity.js";
 import {
   CHAT_INACCESSIBLE_BACKOFF_MS,
+  CHAT_INACCESSIBLE_RECHECK_MS,
   isConversationInaccessibleError,
 } from "../src/chat/inaccessible.js";
+import { chatListenPolicy } from "../src/chat/listen.js";
 import { ChatPoller } from "../src/chat/poller.js";
 import { ChatService } from "../src/chat/service.js";
 import type {
@@ -59,6 +62,8 @@ class FakeCipher implements ChatCipher {
   events = new Map<string, DecryptedEvent>();
   conversationKeys: { keys: Record<string, Uint8Array>; latestVersion: string | null } | undefined;
   identity: LoadedChatIdentity | undefined;
+  readonly texts: string[] = [];
+  decrypts = 0;
 
   setSigningKeys(): void {}
   verifyKeyBinding(): boolean {
@@ -68,6 +73,7 @@ class FakeCipher implements ChatCipher {
     return true;
   }
   decryptEvents(encoded: string[]) {
+    this.decrypts += 1;
     const messages = [];
     const errors: Record<string, string> = {};
     for (const blob of encoded) {
@@ -77,11 +83,12 @@ class FakeCipher implements ChatCipher {
     }
     return { messages, errors, conversationKeys: this.conversationKeys };
   }
-  encryptMessage() {
+  encryptMessage(_conversationId: string, text: string) {
+    this.texts.push(text);
     return { messageId: "mid", encryptedContent: "enc", encodedEventSignature: "sig" };
   }
-  encryptReply() {
-    return { messageId: "mid", encryptedContent: "enc", encodedEventSignature: "sig" };
+  encryptReply(conversationId: string, text: string) {
+    return this.encryptMessage(conversationId, text);
   }
   encryptStream(plaintext: Uint8Array): Uint8Array {
     return plaintext;
@@ -115,6 +122,7 @@ class TrackingHttp implements ChatHttp {
   eventGets: string[] = [];
   memberGets: string[] = [];
   memberErrorFor = new Set<string>();
+  memberRateLimitFor = new Set<string>();
   pages = new Map<string, RawChatEventsPage[]>();
 
   async getConversationEvents(conversationId: string): Promise<RawChatEventsPage> {
@@ -126,6 +134,15 @@ class TrackingHttp implements ChatHttp {
 
   async getMemberIds(conversationId: string): Promise<string[]> {
     this.memberGets.push(conversationId);
+    if (this.memberRateLimitFor.has(conversationId)) {
+      const error = new Error(`X API GET /2/chat/conversations/${conversationId} -> 429`) as Error & {
+        status: number;
+        retryAfterMs: number;
+      };
+      error.status = 429;
+      error.retryAfterMs = 5_000;
+      throw error;
+    }
     if (this.memberErrorFor.has(conversationId)) throw notParticipantError(conversationId);
     return ["alice-1"];
   }
@@ -236,6 +253,137 @@ describe("ChatPoller skips conversations this account left", () => {
     expect(service.isConversationInaccessible(DEAD)).toBe(false);
     await poller.pollOnce();
     expect(http.memberGets.filter((id) => id === DEAD).length).toBeGreaterThan(membersAfterSkip);
+    expect(service.isConversationInaccessible(DEAD)).toBe(false);
+  });
+});
+
+function activityReceived(id = "evt-readd") {
+  return {
+    data: {
+      event_type: "chat.received",
+      payload: {
+        id,
+        sender_id: "alice-1",
+        conversation_id: DEAD,
+        encoded_event: "b64-help",
+        created_at_msec: "1710000000000",
+      },
+    },
+  };
+}
+
+describe("Activity handles a group the poll marked inaccessible", () => {
+  const stores: Store[] = [];
+
+  afterEach(() => {
+    for (const store of stores) store.close();
+    stores.length = 0;
+  });
+
+  function setup(options?: { now?: () => number }) {
+    const store = new Store(":memory:");
+    stores.push(store);
+    store.authorizeChat(LIVE);
+    store.authorizeChat(DEAD);
+    const http = new TrackingHttp();
+    const cipher = new FakeCipher();
+    cipher.events.set("b64-help", {
+      type: "message",
+      sequenceId: "55",
+      senderId: "alice-1",
+      content: { contentType: "text", text: "!help" },
+    });
+    const service = new ChatService(http, cipher, store, { now: options?.now });
+    const dm = new MockXClient({ id: "bot-1", username: "miladybot" });
+    const engine = new ModerationEngine(store, new RoutedXClient(dm, service), runtime());
+    const policy = chatListenPolicy({ allowIds: [LIVE, DEAD] });
+    const poller = new ChatPoller(service, store, engine, 12_000, [LIVE, DEAD], 50, 12_000, {
+      now: options?.now,
+      policy,
+    });
+    const intake = new ChatActivityIntake(service, engine, policy, (conversationId, eventId) =>
+      poller.observeFromActivity(conversationId, eventId),
+    );
+    return { http, cipher, service, poller, intake };
+  }
+
+  async function markRemoved(http: TrackingHttp, poller: ChatPoller, service: ChatService) {
+    http.pages.set(LIVE, [{ data: [] }]);
+    http.pages.set(DEAD, [{ data: [{ id: "evt-dead", sender_id: "alice-1", encoded_event: "blob" }] }]);
+    http.memberErrorFor.add(DEAD);
+    await poller.pollOnce();
+    expect(service.isConversationInaccessible(DEAD)).toBe(true);
+  }
+
+  it("processes chat.received as soon as the re-added group is reachable", async () => {
+    const { http, cipher, service, poller, intake } = setup();
+    await markRemoved(http, poller, service);
+    const membersAfterRemoval = http.memberGets.filter((id) => id === DEAD).length;
+    const decryptsAfterRemoval = cipher.decrypts;
+    http.memberErrorFor.delete(DEAD);
+
+    await intake.handle(activityReceived());
+
+    expect(http.memberGets.filter((id) => id === DEAD)).toHaveLength(membersAfterRemoval + 1);
+    expect(cipher.decrypts).toBeGreaterThan(decryptsAfterRemoval);
+    expect(cipher.texts).toEqual(["someone HELP"]);
+    expect(service.isConversationInaccessible(DEAD)).toBe(false);
+  });
+
+  it("does not call X on every Activity event while the group is still inaccessible", async () => {
+    let now = 1_000;
+    const { http, cipher, service, poller, intake } = setup({ now: () => now });
+    await markRemoved(http, poller, service);
+    const membersAfterRemoval = http.memberGets.filter((id) => id === DEAD).length;
+    const eventsAfterRemoval = http.eventGets.filter((id) => id === DEAD).length;
+    const decryptsAfterRemoval = cipher.decrypts;
+
+    await Promise.all([intake.handle(activityReceived("evt-a")), intake.handle(activityReceived("evt-b"))]);
+    expect(http.memberGets.filter((id) => id === DEAD)).toHaveLength(membersAfterRemoval + 1);
+    expect(cipher.decrypts).toBe(decryptsAfterRemoval);
+    expect(cipher.texts).toEqual([]);
+    expect(service.isConversationInaccessible(DEAD)).toBe(true);
+
+    await intake.handle(activityReceived("evt-c"));
+    expect(http.memberGets.filter((id) => id === DEAD)).toHaveLength(membersAfterRemoval + 1);
+
+    await poller.pollOnce();
+    expect(http.memberGets.filter((id) => id === DEAD)).toHaveLength(membersAfterRemoval + 1);
+    expect(http.eventGets.filter((id) => id === DEAD)).toHaveLength(eventsAfterRemoval);
+
+    now += CHAT_INACCESSIBLE_RECHECK_MS;
+    await poller.pollOnce();
+    expect(http.memberGets.filter((id) => id === DEAD)).toHaveLength(membersAfterRemoval + 1);
+
+    await intake.handle(activityReceived("evt-d"));
+    expect(http.memberGets.filter((id) => id === DEAD)).toHaveLength(membersAfterRemoval + 2);
+    expect(service.isConversationInaccessible(DEAD)).toBe(true);
+    expect(cipher.texts).toEqual([]);
+
+    now += CHAT_INACCESSIBLE_BACKOFF_MS;
+    expect(service.isConversationInaccessible(DEAD)).toBe(false);
+  });
+
+  it("keeps the skip when an Activity recheck is rate limited", async () => {
+    let now = 5_000;
+    const { http, cipher, service, poller, intake } = setup({ now: () => now });
+    await markRemoved(http, poller, service);
+    http.memberErrorFor.delete(DEAD);
+    http.memberRateLimitFor.add(DEAD);
+    const membersAfterRemoval = http.memberGets.filter((id) => id === DEAD).length;
+
+    await intake.handle(activityReceived("evt-limit"));
+    expect(http.memberGets.filter((id) => id === DEAD)).toHaveLength(membersAfterRemoval + 1);
+    expect(service.isConversationInaccessible(DEAD)).toBe(true);
+    expect(cipher.texts).toEqual([]);
+
+    await intake.handle(activityReceived("evt-limit-2"));
+    expect(http.memberGets.filter((id) => id === DEAD)).toHaveLength(membersAfterRemoval + 1);
+
+    now += 5_000;
+    http.memberRateLimitFor.delete(DEAD);
+    await intake.handle(activityReceived("evt-open"));
+    expect(cipher.texts).toEqual(["someone HELP"]);
     expect(service.isConversationInaccessible(DEAD)).toBe(false);
   });
 });
