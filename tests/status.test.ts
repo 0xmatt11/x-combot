@@ -4,7 +4,6 @@ import {
   formatStatusReport,
   readBuildVersion,
   RuntimeHealth,
-  statusMediaCounts,
   type StatusSnapshot,
 } from "../src/bot/status.js";
 import { loadDefaults } from "../src/config.js";
@@ -77,7 +76,6 @@ function snapshot(overrides: Partial<StatusSnapshot> = {}): StatusSnapshot {
     welcome: true,
     troll: "@bob",
     linkroast: false,
-    media: { chest: 1, booty: 1, videos: 1 },
     version: "1.2.3",
     sha: "abc1234",
     ...overrides,
@@ -97,11 +95,11 @@ describe("formatStatusReport", () => {
         "LLM: grok grok-4.6",
         "Imagine: api, video",
         "This chat: welcome on · troll @bob · linkroast off",
-        "Media: chest 1 · booty 1 · video 1",
         "Version: 1.2.3 abc1234",
       ].join("\n"),
     );
-    expect(text.split("\n")).toHaveLength(10);
+    expect(text.split("\n")).toHaveLength(9);
+    expect(text).not.toContain("Media:");
     expect(text).not.toMatch(/bearer|api[_-]?key|sk-|token|secret/i);
   });
 
@@ -115,7 +113,6 @@ describe("formatStatusReport", () => {
         welcome: false,
         troll: "off",
         linkroast: true,
-        media: undefined,
         version: undefined,
         sha: "deadbee",
       }),
@@ -133,7 +130,6 @@ describe("formatStatusReport", () => {
     const empty = formatStatusReport(
       snapshot({
         keys: { cachedUsers: 0, signingKeys: 0, conversationKeys: 0, backoffMs: 0 },
-        media: undefined,
       }),
     );
     expect(empty).toContain("Keys: no signing keys cached (0 users cached, 0 signing keys, 0 chat keys)");
@@ -197,7 +193,6 @@ describe("formatStatusReport", () => {
       snapshot({
         pipeline: health.view(),
         troll: "on",
-        media: undefined,
         version: undefined,
         sha: undefined,
       }),
@@ -210,20 +205,14 @@ describe("formatStatusReport", () => {
 
   it("names the Imagine backend when that field is set", () => {
     expect(formatStatusReport(snapshot({ imagine: "browser" }))).toContain("Imagine: browser");
-    expect(formatStatusReport(snapshot({ imagine: "api off", media: undefined }))).toContain("Imagine: api off");
+    expect(formatStatusReport(snapshot({ imagine: "api off" }))).toContain("Imagine: api off");
     const browser = formatStatusReport(snapshot({ imagine: "browser" }));
     expect(browser).not.toContain("Imagine: api");
   });
 
-  it("counts media banks already in memory", () => {
-    expect(
-      statusMediaCounts({
-        chestUrl: CHEST,
-        bootyUrls: [BOOTY],
-        boobsVideoUrls: [CLIP],
-      }),
-    ).toEqual({ chest: 1, booty: 1, videos: 1 });
-    expect(statusMediaCounts(undefined)).toBeUndefined();
+  it("does not report saved-bank sizes", () => {
+    const text = formatStatusReport(snapshot());
+    expect(text).not.toMatch(/Media:|chest \d|booty \d/);
   });
 });
 
@@ -324,7 +313,8 @@ describe("!status command", () => {
     expect(text).toContain("Imagine: browser");
     expect(text).not.toContain("Imagine: api");
     expect(text).toContain("This chat: welcome on · troll @bob · linkroast on");
-    expect(text).toContain("Media: chest 1 · booty 1 · video 1");
+    expect(text).not.toContain("Media:");
+    expect(text).not.toMatch(/chest \d|booty \d/);
     expect(text).toContain("Version: 1.2.3 abc1234");
     expect(text.split("\n").length).toBeLessThanOrEqual(15);
     expect(text).not.toMatch(/bearer|api[_-]?key|sk-|secret/i);

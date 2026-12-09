@@ -2,7 +2,7 @@ import { containsBannedAgeTerm } from "./adult-filter.js";
 import { fetchAdultImage, type FetchedImage } from "./image-fetch.js";
 
 /**
- * Saved JPEG or mp4 banks for `!boobs`, `!ass`, and `!booty`.
+ * Saved JPEG or mp4 banks for `!boobs` and `!ass`.
  *
  * grok.com/imagine can expose `https://imagine-public.x.ai/imagine-public/images/<uuid>.jpg`
  * after X OAuth and the age gate. This module only downloads URLs the operator
@@ -21,7 +21,7 @@ const PUBLIC_JPEG_PATH =
 const PUBLIC_VIDEO_UUID =
   /^\/imagine-public\/(images|videos)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.mp4$/i;
 
-export type ImaginePublicCommand = "boobs" | "ass" | "booty";
+export type ImaginePublicCommand = "boobs" | "ass";
 
 export type ImaginePublicMedia =
   | { kind: "image"; url: string }
@@ -29,9 +29,10 @@ export type ImaginePublicMedia =
 
 /**
  * Chest URL for `!boobs`.
- * `bootyUrl` is the legacy single JPEG for `!ass` / `!booty`.
+ * `bootyUrl` is the legacy single JPEG for `!ass`.
  * `bootyUrls` is the temporary still bank. Both are merged; duplicates drop out.
  * Video lists are command-specific and are mixed with that command's stills.
+ * `bootyVideoUrls` is still accepted so an existing env value loads, and no command plays it.
  */
 export interface ImaginePublicUrls {
   chestUrl?: string;
@@ -196,7 +197,7 @@ export function imaginePublicUrlFor(
 
 /**
  * Stills for this command, then that command's videos.
- * `!ass` and `!booty` still share the booty JPEG bank. Their video banks do not.
+ * `!ass` uses the booty JPEG bank. The retired `!booty` clip list is not mixed in.
  */
 export function imaginePublicPoolFor(
   source: ImaginePublicUrls | undefined,
@@ -207,12 +208,7 @@ export function imaginePublicPoolFor(
     url,
   }));
   if (!source) return pool;
-  const videos =
-    command === "ass"
-      ? source.assVideoUrls
-      : command === "booty"
-        ? source.bootyVideoUrls
-        : source.boobsVideoUrls;
+  const videos = command === "ass" ? source.assVideoUrls : source.boobsVideoUrls;
   const seen = new Set<string>();
   for (const raw of videos ?? []) {
     const url = parseImaginePublicVideoUrl(raw);

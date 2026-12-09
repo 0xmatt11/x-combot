@@ -1,4 +1,4 @@
-# Temporary !ass / !booty / !booties bank. The process does not read this file.
+# Temporary !ass still bank. The process does not read this file.
 # Deploy with BOOBS_IMAGINE_APP=true and a quoted BOOBS_IMAGINE_PUBLIC_BOOTY_URLS
 # set to these https lines (commas or whitespace also work). One bad URL fails startup.
 https://imagine-public.x.ai/imagine-public/images/02d68b4d-5b16-48d4-a0cf-c0d50dd20c86.jpg

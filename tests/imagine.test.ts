@@ -171,18 +171,16 @@ describe("Imagine provider selection", () => {
 });
 
 describe("Imagine prompts", () => {
-  it("builds a chest prompt for !boobs and a butt prompt for !ass and !booty", () => {
+  it("builds a chest prompt for !boobs and a butt prompt for !ass", () => {
     const chest = adultImaginePrompt("boobs", () => 0);
     const ass = adultImaginePrompt("ass", () => 0);
-    const booty = adultImaginePrompt("booty", () => 0);
     expect(chest).toMatch(/cleavage|chest/i);
     expect(chest).not.toMatch(/\b(butt|booty|from behind)\b/i);
     expect(ass).toMatch(/butt|from behind/i);
-    expect(booty).toBe(ass);
-    expect(booty).not.toMatch(/cleavage|\bchest\b/i);
-    expect(chest).not.toBe(booty);
+    expect(ass).not.toMatch(/cleavage|\bchest\b/i);
+    expect(chest).not.toBe(ass);
 
-    for (const prompt of [chest, ass, adultImaginePrompt("boobs", () => 0.5), adultImaginePrompt("booty", () => 0.9)]) {
+    for (const prompt of [chest, ass, adultImaginePrompt("boobs", () => 0.5), adultImaginePrompt("ass", () => 0.9)]) {
       expect(prompt).not.toMatch(/18\+/);
       expect(containsBannedAgeTerm(prompt)).toBeUndefined();
       expect(containsGenitalTerm(prompt)).toBeUndefined();
@@ -508,10 +506,10 @@ describe("engine Imagine and search dedupe", () => {
     expect(JSON.stringify(client.images)).not.toContain("18+");
   });
 
-  it("does not call Imagine for !ass and !booty and searches when the bank is empty", async () => {
+  it("does not call Imagine for !ass and searches when the bank is empty", async () => {
     const { engine, client, imagine, search } = setup({ provider: "imagine" });
     await engine.processEvent(message({ id: "ass-1", text: "!ass" }));
-    await engine.processEvent(message({ id: "booty-1", text: "!booty" }));
+    await engine.processEvent(message({ id: "ass-2", text: "!ass" }));
     expect(imagine.prompts).toHaveLength(0);
     expect(search.calls).toBe(2);
     expect(client.images.map((row) => row.url)).toEqual([URL_B]);
@@ -581,7 +579,7 @@ describe("engine Imagine and search dedupe", () => {
       return { dmEventId: `img-${client.images.length}`, dmConversationId: conversationId };
     };
 
-    await engine.processEvent(message({ id: "bytes-1", text: "!booty" }));
+    await engine.processEvent(message({ id: "bytes-1", text: "!ass" }));
     expect(client.images).toEqual([
       {
         conversationId: groupId,
@@ -672,7 +670,7 @@ describe("engine Imagine and search dedupe", () => {
       provider: "search",
       imaginePublic: { bootyUrl: booty },
     });
-    const actions = await engine.processEvent(message({ id: "search-public", text: "!booty" }));
+    const actions = await engine.processEvent(message({ id: "search-public", text: "!ass" }));
     expect(imagine.prompts).toHaveLength(0);
     expect(search.calls).toBe(0);
     expect(client.images.map((row) => row.url)).toEqual([booty]);
@@ -683,7 +681,7 @@ describe("engine Imagine and search dedupe", () => {
     expect(client.images.map((row) => row.url)).toEqual([booty, URL_A]);
   });
 
-  it("rotates a booty bank across !booty, !ass, and !booties, then searches", async () => {
+  it("rotates the !ass still bank, then searches", async () => {
     const first = "https://imagine-public.x.ai/imagine-public/images/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg";
     const second = "https://imagine-public.x.ai/imagine-public/images/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jpg";
     const third = "https://imagine-public.x.ai/imagine-public/images/cccccccc-cccc-4ccc-8ccc-cccccccccccc.jpg";
@@ -691,14 +689,14 @@ describe("engine Imagine and search dedupe", () => {
       provider: "search",
       imaginePublic: { bootyUrls: [first, second, third] },
     });
-    await engine.processEvent(message({ id: "bank-1", text: "!booty" }));
+    await engine.processEvent(message({ id: "bank-1", text: "!ass" }));
     await engine.processEvent(message({ id: "bank-2", text: "!ass" }));
-    await engine.processEvent(message({ id: "bank-3", text: "!booties" }));
+    await engine.processEvent(message({ id: "bank-3", text: "!ass" }));
     expect(search.calls).toBe(0);
     expect(client.images.map((row) => row.url)).toEqual([first, second, third]);
     expect(client.sent).toHaveLength(0);
 
-    await engine.processEvent(message({ id: "bank-4", text: "!booty" }));
+    await engine.processEvent(message({ id: "bank-4", text: "!ass" }));
     expect(search.calls).toBe(1);
     expect(client.images.map((row) => row.url)).toEqual([first, second, third, URL_B]);
   });
@@ -712,7 +710,7 @@ describe("engine Imagine and search dedupe", () => {
       imaginePublic: { bootyUrls: [first, second] },
       random: () => 0.75,
     });
-    await high.engine.processEvent(message({ id: "roll-1", text: "!booty" }));
+    await high.engine.processEvent(message({ id: "roll-1", text: "!ass" }));
     expect(high.client.images.map((row) => row.url)).toEqual([second]);
     expect(high.search.calls).toBe(0);
 
@@ -725,7 +723,7 @@ describe("engine Imagine and search dedupe", () => {
           : { bytes: bytesForUrl(url), mimeType: "image/jpeg" },
     });
     await repeated.engine.processEvent(message({ id: "hash-1", text: "!ass" }));
-    await repeated.engine.processEvent(message({ id: "hash-2", text: "!booty" }));
+    await repeated.engine.processEvent(message({ id: "hash-2", text: "!ass" }));
     expect(repeated.client.images.map((row) => row.url)).toEqual([first, URL_B]);
     expect(repeated.search.calls).toBe(1);
   });
@@ -742,7 +740,7 @@ describe("engine Imagine and search dedupe", () => {
           ? { bytes: Uint8Array.from([1]), mimeType: "image/png" }
           : { bytes: bytesForUrl(url), mimeType: "image/jpeg" },
     });
-    await engine.processEvent(message({ id: "bad-1", text: "!booty" }));
+    await engine.processEvent(message({ id: "bad-1", text: "!ass" }));
     await engine.processEvent(message({ id: "chest-1", text: "!boobs" }));
     expect(search.calls).toBe(0);
     expect(client.images.map((row) => row.url)).toEqual([second, chest]);
@@ -775,7 +773,7 @@ describe("engine Imagine and search dedupe", () => {
     });
     await engine.processEvent(message({ id: "mix-ass", conversationId: chatGroupId, text: "!ass" }));
     await engine.processEvent(
-      message({ id: "mix-booty", conversationId: chatGroupId, text: "!booty" }),
+      message({ id: "mix-retired", conversationId: chatGroupId, text: "!booty" }),
     );
     await engine.processEvent(
       message({ id: "mix-boobs", conversationId: chatGroupId, text: "!boobs" }),
@@ -783,21 +781,12 @@ describe("engine Imagine and search dedupe", () => {
     expect(search.calls).toBe(0);
     expect(client.images).toHaveLength(0);
     expect(client.sent).toHaveLength(0);
-    expect(fetches).toEqual([assMp4, bootyMp4, boobsMp4]);
+    expect(fetches).toEqual([assMp4, boobsMp4]);
+    expect(fetches).not.toContain(bootyMp4);
     expect(client.videos).toEqual([
       {
         conversationId: chatGroupId,
         url: assMp4,
-        mimeType: "video/mp4",
-        bytes: 4,
-        width: undefined,
-        height: undefined,
-        caption: "@alice",
-        mention: "alice",
-      },
-      {
-        conversationId: chatGroupId,
-        url: bootyMp4,
         mimeType: "video/mp4",
         bytes: 4,
         width: undefined,
@@ -933,14 +922,14 @@ describe("engine Imagine and search dedupe", () => {
     const second = "https://vidgen.x.ai/next-clip.mp4";
     const downloaded = setup({
       provider: "search",
-      imaginePublic: { bootyVideoUrls: [first, second] },
+      imaginePublic: { assVideoUrls: [first, second] },
       fetchVideo: async (url) =>
         url === first
           ? undefined
           : { bytes: Uint8Array.from([9, 8, 7, 6]), mimeType: "video/mp4" },
     });
     await downloaded.engine.processEvent(
-      message({ id: "vid-next", conversationId: chatGroupId, text: "!booty" }),
+      message({ id: "vid-next", conversationId: chatGroupId, text: "!ass" }),
     );
     expect(downloaded.search.calls).toBe(0);
     expect(downloaded.client.videos.map((row) => row.url)).toEqual([second]);
@@ -1029,7 +1018,7 @@ describe("engine Imagine and search dedupe", () => {
   });
 
   it("does not call Imagine or post a moderation reply for adult commands", async () => {
-    for (const command of ["boobs", "ass", "booty"] as const) {
+    for (const command of ["boobs", "ass"] as const) {
       const { engine, client, search, imagine } = setup({ provider: "imagine", failGenerate: "moderated" });
       await engine.processEvent(message({ id: `mod-${command}`, text: `!${command}` }));
       expect(imagine.prompts).toHaveLength(0);
@@ -1254,7 +1243,7 @@ describe("softer Imagine prompts", () => {
   });
 
   it("softens the adult preset prompts without escalating them", () => {
-    for (const command of ["boobs", "ass", "booty"] as const) {
+    for (const command of ["boobs", "ass"] as const) {
       const prompts = heuristicSofterImaginePrompts(adultImaginePrompt(command, () => 0));
       expect(prompts).toHaveLength(IMAGINE_SUGGESTION_COUNT);
       const joined = prompts.join("\n");

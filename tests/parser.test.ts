@@ -191,17 +191,18 @@ describe("parseCommand", () => {
     expect(parseUnknownBang("!voice hello")).toBeUndefined();
   });
 
-  it("parses !ass and !booty as the same command shape with no custom query", () => {
+  it("parses !ass and does not run retired !booty", () => {
     expect(parseCommand("!ass")).toEqual({ name: "ass" });
     expect(parseCommand("!ASS")).toEqual({ name: "ass" });
-    expect(parseCommand("  /booty  ")).toEqual({ name: "booty" });
-    expect(parseCommand("!Booty")).toEqual({ name: "booty" });
-    expect(parseCommand("!booties")).toEqual({ name: "booty" });
-    expect(parseCommand("!BOOTIES")).toEqual({ name: "booty" });
     expect(parseCommand("!ass teen")).toEqual({ name: "ass", extra: "teen" });
-    expect(parseCommand("!booty please")).toEqual({ name: "booty", extra: "please" });
-    expect(parseCommand("!booties please")).toEqual({ name: "booty", extra: "please" });
+    expect(parseCommand("  /booty  ")).toBeUndefined();
+    expect(parseCommand("!Booty")).toBeUndefined();
+    expect(parseCommand("!booties")).toBeUndefined();
+    expect(parseCommand("!BOOTIES")).toBeUndefined();
+    expect(parseCommand("!booty please")).toBeUndefined();
+    expect(parseCommand("!booties please")).toBeUndefined();
     expect(parseUnknownBang("!booties")).toBeUndefined();
+    expect(parseUnknownBang("!booty extra")).toBeUndefined();
   });
 
   it("parses !cheese and keeps extra text off the search query", () => {

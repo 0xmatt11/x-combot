@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 /**
  * Last N images posted in a conversation. Search fallback uses this so
- * `!boobs`, `!ass`, and `!booty` do not keep attaching the same hit.
+ * `!boobs` and `!ass` do not keep attaching the same hit.
  * URLs and byte hashes stay in memory for this process. They are not logged.
  */
 

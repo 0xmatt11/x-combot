@@ -1,5 +1,5 @@
 /**
- * Text gate for `!boobs`, `!ass`, and `!booty`. None of them accept a custom
+ * Text gate for `!boobs` and `!ass`. Neither accepts a custom
  * query. Results must be a direct image, free of minor-related words, on the
  * command's body part, and free of genital or obvious off-topic wording.
  * An optional vision check lives in `adult-vision.ts` and is off unless configured.
@@ -62,7 +62,7 @@ const AGE_RULES: { label: string; pattern: RegExp }[] = [
 export const ADULT_CHEST_QUERY = "sexy woman cleavage close-up chest";
 
 /**
- * Fixed butt query for `!ass` and `!booty`. From-behind phrasing.
+ * Fixed butt query for `!ass`. From-behind phrasing.
  * Does not use the lone word "ass" (that matched furniture). Not user text.
  */
 export const ADULT_BOOTY_QUERY = "sexy woman butt from behind close-up booty";
@@ -70,7 +70,7 @@ export const ADULT_BOOTY_QUERY = "sexy woman butt from behind close-up booty";
 /** Chest-focused boards for the no-key Reddit provider. */
 export const ADULT_SUBREDDITS = ["boobs", "cleavage", "BiggerThanYouThought"] as const;
 
-/** Butt-focused boards for `!ass` and `!booty`. Not the chest list. */
+/** Butt-focused boards for `!ass`. Not the chest list. */
 export const ADULT_BOOTY_SUBREDDITS = ["ass", "pawg", "booty"] as const;
 
 export type AdultTopicId = "chest" | "booty";

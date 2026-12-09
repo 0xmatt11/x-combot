@@ -477,10 +477,10 @@ export interface Env {
   boobsImagineApp?: boolean;
   /** `!boobs` JPEG on imagine-public.x.ai. Ignored unless `boobsImagineApp` is true. */
   boobsImaginePublicUrl?: string;
-  /** `!ass` / `!booty` JPEG on imagine-public.x.ai. Ignored unless `boobsImagineApp` is true. */
+  /** `!ass` JPEG on imagine-public.x.ai. Ignored unless `boobsImagineApp` is true. */
   boobsImaginePublicBootyUrl?: string;
   /**
-   * Extra `!ass` / `!booty` JPEGs. Comma- or whitespace-separated.
+   * Extra `!ass` JPEGs. Comma- or whitespace-separated.
    * Merged with `boobsImaginePublicBootyUrl`. Ignored unless `boobsImagineApp` is true.
    */
   boobsImaginePublicBootyUrls?: string[];
@@ -489,6 +489,10 @@ export interface Env {
    * Ignored unless `boobsImagineApp` is true. Classic DMs cannot attach them.
    */
   boobsImaginePublicAssVideoUrls?: string[];
+  /**
+   * Former `!booty` clip list. Still parsed so an existing value does not fail
+   * startup. No command reads it.
+   */
   boobsImaginePublicBootyVideoUrls?: string[];
   boobsImaginePublicBoobsVideoUrls?: string[];
   /**

@@ -304,7 +304,6 @@ import {
 import {
   formatStatusReport,
   readBuildVersion,
-  statusMediaCounts,
   type RuntimeHealth,
   type StatusKeyHealth,
 } from "./status.js";
@@ -439,12 +438,11 @@ export interface EngineDeps {
   /** xAI text-to-speech for `!voice`. Same key as `imagine`. */
   voice?: VoiceGenerator;
   /**
-   * Saved imagine-public stills and mp4s for `!boobs`, `!ass`, and `!booty`.
+   * Saved imagine-public stills and mp4s for `!boobs` and `!ass`.
    * Tried first. An empty or exhausted bank falls through to search.
    * Absent means that step is off. Does not open grok.com.
-   * `bootyUrls` is the shared `!ass` / `!booty` still bank; a single `bootyUrl`
-   * still works. Video lists are command-specific and mix with those stills.
-   * `!imagine` and `!video` do not use this.
+   * `bootyUrls` is the `!ass` still bank; a single `bootyUrl` still works.
+   * Video lists mix with that command's stills. `!imagine` and `!video` do not use this.
    */
   imaginePublic?: ImaginePublicUrls;
   /** Last posted image URLs and content hashes. Defaults to an in-memory window. */
@@ -2882,7 +2880,6 @@ export class ModerationEngine {
       welcome: settings.welcomeEnabled,
       troll: trollStatusLabel(troll, this.store.isTrollAllEnabled(conversationId)),
       linkroast: this.store.isLinkroastEnabled(conversationId),
-      media: statusMediaCounts(this.deps.imaginePublic),
       version: build.version,
       sha: build.sha,
     });
@@ -3257,7 +3254,6 @@ export class ModerationEngine {
         return;
       case "boobs":
       case "ass":
-      case "booty":
         await this.handleAdultImage(event, command.name, command.extra, settings, actions, nowMs);
         return;
       case "cheese":
@@ -4505,7 +4501,7 @@ export class ModerationEngine {
 
   private async handleAdultImage(
     event: DmEvent,
-    command: "boobs" | "ass" | "booty",
+    command: "boobs" | "ass",
     extra: string | undefined,
     settings: ResolvedConversationConfig,
     actions: EngineActions,
@@ -4933,7 +4929,7 @@ export class ModerationEngine {
   }
 
   /**
-   * First step for `!boobs`, `!ass`, and `!booty`. Attach one item from the
+   * First step for `!boobs` and `!ass`. Attach one item from the
    * operator's still bank mixed with that command's mp4 bank. A JPEG uses the
    * existing photo path. An mp4 is downloaded and sent with `sendVideo` in
    * encrypted Chat. Classic DMs cannot attach mp4, so a video draw is skipped.

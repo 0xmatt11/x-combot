@@ -447,10 +447,9 @@ describe("browser Imagine in the engine", () => {
     await engine.processEvent(message({ id: "booty-1", text: "!booty" }));
     await engine.processEvent(message({ id: "img-2", text: "!imagine a neon cat" }));
     expect(generates).toBe(1);
-    expect(searches).toBe(3);
+    expect(searches).toBe(2);
     expect(client.images).toHaveLength(0);
     expect(client.sent.map((row) => row.text)).toEqual([
-      `@alice ${ADULT_IMAGE_RETRY_MESSAGE}`,
       `@alice ${ADULT_IMAGE_RETRY_MESSAGE}`,
       `@alice ${ADULT_IMAGE_RETRY_MESSAGE}`,
       `@alice ${IMAGINE_BROWSER_LOGIN_MESSAGE}`,

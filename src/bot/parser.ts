@@ -29,7 +29,6 @@ export type ParsedCommand =
   | { name: "analyze"; prompt?: string }
   | { name: "boobs"; extra?: string }
   | { name: "ass"; extra?: string }
-  | { name: "booty"; extra?: string }
   | { name: "cheese"; extra?: string }
   | { name: "meow"; count?: number; capped?: boolean; extra?: string }
   | { name: "milady"; count?: number; capped?: boolean; extra?: string }
@@ -117,11 +116,13 @@ const KNOWN_COMMAND_NAMES = new Set([
   "analyze",
   "boobs",
   "ass",
-  "booty",
   "cheese",
   "meow",
   "milady",
   "fathom",
+  // Retired photo commands. Still known so they are not unknown-command jokes
+  // and do not run. `parseCommand` returns undefined for them.
+  "booty",
   "booties",
   "imagine",
   "video",
@@ -389,9 +390,6 @@ export function parseCommand(text: string | undefined | null): ParsedCommand | u
       return rest ? { name: "boobs", extra: rest } : { name: "boobs" };
     case "ass":
       return rest ? { name: "ass", extra: rest } : { name: "ass" };
-    case "booty":
-    case "booties":
-      return rest ? { name: "booty", extra: rest } : { name: "booty" };
     case "cheese":
       return rest ? { name: "cheese", extra: rest } : { name: "cheese" };
     case "meow": {

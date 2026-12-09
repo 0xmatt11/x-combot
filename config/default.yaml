@@ -66,7 +66,7 @@ help: |
   !video <prompt> — short video on grok.com/imagine
   !voice — speak a line: Girl 1 through Girl 10
   !boobs — chest photo from the saved imagine-public bank (off until enabled). Does not open grok.com/imagine
-  !ass / !booty — butt photo, same switch (!booties)
+  !ass — butt photo, same switch
   !cheese — a few kitten photos and cheese photos. Extra words are ignored. Does not open grok.com/imagine
   !meow [n] — n cute kitten photos in one message (max 100). Bare !meow posts one. Image only
   !milady [n] — n Milady memes in one message from the memedepot bank (max 100). Bare !milady posts one. Image only. Saying milady in any case (Milady, MILADY, miladys) posts one too, the same as bare !milady. A message that is already !milady is not posted twice. MILADY_AUTO_ENABLED=false turns the automatic post off. MILADY_AUTO_COOLDOWN_SEC is the per-chat wait in seconds (default 60, 0 disables it)
@@ -185,8 +185,8 @@ xp:
   level_grant_cooldown_ms: 3600000
   leaderboard_size: 10
 
-# Adult images (`!boobs`, and `!ass` / `!booty` / `!booties`). Off by default so a moderation
-# deploy does not post NSFW. One switch covers all of them: enabled: true or
+# Adult images (`!boobs` and `!ass`). Off by default so a moderation
+# deploy does not post NSFW. One switch covers both: enabled: true or
 # BOOBS_ENABLED=true (env wins). These commands use the saved imagine-public
 # bank (BOOBS_IMAGINE_APP and the BOOBS_IMAGINE_PUBLIC_* URL lists), then the
 # search cascade if that bank is empty. They do not open grok.com/imagine and

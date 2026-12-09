@@ -155,7 +155,7 @@ async function main(): Promise<void> {
   const video = userFacing.video;
   if (imageChoice.imagineKeyMissing) {
     log.warn(
-      "BOOBS_IMAGE_PROVIDER=imagine does not generate !boobs, !ass, or !booty. Those commands use the saved imagine-public bank, then image search. !imagine, !video, and !voice stay off until XAI_API_KEY is set (or the grok LLM key stack).",
+      "BOOBS_IMAGE_PROVIDER=imagine does not generate !boobs or !ass. Those commands use the saved imagine-public bank, then image search. !imagine, !video, and !voice stay off until XAI_API_KEY is set (or the grok LLM key stack).",
     );
   }
   if (defaults.boobs?.enabled) {
@@ -166,7 +166,7 @@ async function main(): Promise<void> {
       );
     }
     log.info(
-      `Adult image commands enabled (!boobs, !ass, !booty, saved bank then search ${searchProvider}, vision=${defaults.boobs.vision === true ? "on" : "off"}). They do not call grok.com/imagine or api.x.ai image generation. Classic group DMs upload a dm_image; encrypted Chat uploads an inline Chat photo (encryptStream + /2/chat/media/upload).`,
+      `Adult image commands enabled (!boobs, !ass, saved bank then search ${searchProvider}, vision=${defaults.boobs.vision === true ? "on" : "off"}). They do not call grok.com/imagine or api.x.ai image generation. Classic group DMs upload a dm_image; encrypted Chat uploads an inline Chat photo (encryptStream + /2/chat/media/upload).`,
     );
   }
   if (backend === "browser") {
@@ -192,25 +192,22 @@ async function main(): Promise<void> {
           bootyUrl: env.boobsImaginePublicBootyUrl,
           bootyUrls: env.boobsImaginePublicBootyUrls,
           assVideoUrls: env.boobsImaginePublicAssVideoUrls,
-          bootyVideoUrls: env.boobsImaginePublicBootyVideoUrls,
           boobsVideoUrls: env.boobsImaginePublicBoobsVideoUrls,
         }
       : undefined;
   if (env.boobsImagineApp === true) {
-    const chest = imaginePublicUrlsFor(imaginePublic, "boobs").length > 0;
-    const bootyCount = imaginePublicUrlsFor(imaginePublic, "ass").length;
-    const assVideos = env.boobsImaginePublicAssVideoUrls?.length ?? 0;
-    const bootyVideos = env.boobsImaginePublicBootyVideoUrls?.length ?? 0;
-    const boobsVideos = env.boobsImaginePublicBoobsVideoUrls?.length ?? 0;
-    if (!chest && bootyCount === 0 && assVideos + bootyVideos + boobsVideos === 0) {
+    const hasBank =
+      imaginePublicUrlsFor(imaginePublic, "boobs").length > 0 ||
+      imaginePublicUrlsFor(imaginePublic, "ass").length > 0 ||
+      (env.boobsImaginePublicAssVideoUrls?.length ?? 0) > 0 ||
+      (env.boobsImaginePublicBoobsVideoUrls?.length ?? 0) > 0;
+    if (!hasBank) {
       log.warn(
         "BOOBS_IMAGINE_APP is on but no imagine-public JPEG or video URL is set. Adult commands use image search. The bank is a static file list, not an api.x.ai generation.",
       );
     } else {
-      const booty =
-        bootyCount === 0 ? "unset" : bootyCount === 1 ? "1 url" : `${bootyCount} urls`;
       log.info(
-        `Imagine public CDN is the adult photo source (chest=${chest ? "set" : "unset"}, booty=${booty}, assVideos=${assVideos}, bootyVideos=${bootyVideos}, boobsVideos=${boobsVideos}). Static fetch before search. Adult commands do not call grok.com/imagine.`,
+        "Imagine public CDN is the adult photo source. Static fetch before search. Adult commands do not call grok.com/imagine.",
       );
     }
   }
@@ -246,7 +243,7 @@ async function main(): Promise<void> {
   const llmClient = llm.client;
   if (defaults.boobs?.vision === true && !llmClient?.completeVision) {
     log.warn(
-      "BOOBS_VISION is on but no vision-capable LLM is configured. !boobs, !ass, and !booty will ask the user to retry until one is set.",
+      "BOOBS_VISION is on but no vision-capable LLM is configured. !boobs and !ass will ask the user to retry until one is set.",
     );
   }
   const miladyUrls = loadMiladyMemeBank({

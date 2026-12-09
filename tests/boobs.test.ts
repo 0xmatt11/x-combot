@@ -1179,7 +1179,7 @@ describe("!boobs engine", () => {
     const loaded = loadDefaults("config/default.yaml");
     expect(loaded.help).toMatch(/!boobs/);
     expect(loaded.help).toMatch(/!ass/);
-    expect(loaded.help).toMatch(/!booty/);
+    expect(loaded.help).not.toMatch(/!booty|!booties/);
     expect(loaded.help).toMatch(/saved imagine-public bank/);
     expect(loaded.help).toMatch(/does not open grok\.com\/imagine/i);
     expect(loaded.help).toMatch(/!imagine/);
@@ -1191,7 +1191,7 @@ describe("!boobs engine", () => {
   });
 });
 
-describe("!ass and !booty", () => {
+describe("!ass", () => {
   const stores: Store[] = [];
 
   afterEach(() => {
@@ -1250,14 +1250,14 @@ describe("!ass and !booty", () => {
     return { engine, client, search };
   }
 
-  it("attaches a native image for both aliases and mentions the requester", async () => {
+  it("attaches a native image and mentions the requester", async () => {
     const { engine, client, search } = setup();
     const ass = await engine.processEvent(message({ id: "ass-1", senderId: alice.id, text: "!ass" }));
-    const booty = await engine.processEvent(
+    const retired = await engine.processEvent(
       message({ id: "booty-1", senderId: alice.id, text: "!Booty" }),
     );
-    expect(search.topics).toEqual(["booty", "booty"]);
-    expect(search.calls).toBe(2);
+    expect(search.topics).toEqual(["booty"]);
+    expect(search.calls).toBe(1);
     expect(client.images).toEqual([
       {
         conversationId: groupId,
@@ -1267,25 +1267,17 @@ describe("!ass and !booty", () => {
         caption: "@alice",
         mention: "alice",
       },
-      {
-        conversationId: groupId,
-        url: "https://i.redd.it/adult-butt-2.jpg",
-        mimeType: "image/jpeg",
-        bytes: 3,
-        caption: "@alice",
-        mention: "alice",
-      },
     ]);
     expect(client.sent).toHaveLength(0);
     expect(ass.replies).toEqual([]);
-    expect(booty.replies).toEqual([]);
-    expect(JSON.stringify([ass.replies, booty.replies])).not.toContain("18+");
+    expect(retired.replies).toEqual([]);
+    expect(JSON.stringify(ass.replies)).not.toContain("18+");
   });
 
   it("posts the image URL when native attach fails and still omits an age caption", async () => {
     const { engine, client } = setup({ failSendImage: true });
     const actions = await engine.processEvent(
-      message({ id: "ass-link", senderId: alice.id, text: "!booty" }),
+      message({ id: "ass-link", senderId: alice.id, text: "!ass" }),
     );
     expect(client.images).toHaveLength(0);
     expect(client.sent.map((row) => row.text)).toEqual(["@alice https://i.redd.it/adult-butt.jpg"]);
@@ -1300,7 +1292,7 @@ describe("!ass and !booty", () => {
     expect(extra.search.calls).toBe(0);
     const text = extra.client.sent.map((row) => row.text).join("\n");
     expect(text).toMatch(/Refused\. !ass does not search custom text/);
-    expect(text).toMatch(/!booty does not take extra text/);
+    expect(text).not.toMatch(/!booty/);
     expect(text).not.toMatch(/teen/);
 
     const disabled = setup({ enabled: false });
@@ -1309,7 +1301,6 @@ describe("!ass and !booty", () => {
     expect(disabled.search.calls).toBe(0);
     expect(disabled.client.sent.map((row) => row.text)).toEqual([
       "@alice !ass is disabled on this bot.",
-      "@alice !booty is disabled on this bot.",
     ]);
   });
 
