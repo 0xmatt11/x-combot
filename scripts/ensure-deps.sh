@@ -5,13 +5,15 @@
 # then call ensure_deps <repo-root>). Also runnable directly:
 #   scripts/ensure-deps.sh /path/to/repo
 #
-# Runs npm ci when node_modules/.bin/tsx is missing, or when
-# node_modules/.package-lock.json is older than package-lock.json or its
-# installed packages differ from that lockfile. npm's hidden lockfile omits
-# the root packages[""] entry, so the compare ignores that key.
+# Runs npm ci when node_modules/.bin/tsx is missing, or when an installed
+# package version differs from package-lock.json. Optional and dev-only
+# packages that are not installed do not count. Lockfile mtime and
+# node_modules/.package-lock.json are not compared.
 #
 # npm ci is tried once. On failure, npm install is tried once. If that fails
-# the process exits non-zero. There is no retry loop.
+# and tsx is still missing, the process exits non-zero. If tsx is already
+# usable, startup continues. There is no retry loop. An unreachable registry
+# does not delete a usable node_modules.
 #
 # A flock on /tmp/x-combot-npm-ci.lock keeps two launchers from installing
 # together. This script does not read or print the env file or process secrets.
@@ -20,7 +22,13 @@ ensure_deps_log() {
   local level="$1"
   shift
   local line
-  line="[$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)] ${level} ensure-deps: $*"
+  local stamp
+  if [[ -n "${LOG_TZ:-}" ]]; then
+    stamp="$(TZ="$LOG_TZ" date +%Y-%m-%dT%H:%M:%S.%3N%:z)"
+  else
+    stamp="$(date +%Y-%m-%dT%H:%M:%S.%3N%:z)"
+  fi
+  line="[${stamp}] ${level} ensure-deps: $*"
   printf '%s\n' "$line" >&2
   local f seen=" "
   for f in "${ENSURE_DEPS_BOT_LOG:-}" "${ENSURE_DEPS_BOOT_LOG:-}"; do
@@ -91,44 +99,91 @@ ensure_deps_resolve_npm() {
   return 1
 }
 
-# Return 0 when the installed package set matches package-lock.json.
-# npm writes node_modules/.package-lock.json without packages[""].
-ensure_deps_locks_match() {
-  local src="$1"
-  local installed="$2"
-  if cmp -s "$src" "$installed"; then
-    return 0
-  fi
+# Return 0 when installed package.json versions match package-lock.json.
+# Optional and dev-only packages may be absent (other platforms, production install).
+# A present package with a different version is a real change. Extra lockfile
+# fields and node_modules/.package-lock.json are ignored: npm rewrites those
+# on every install, which used to wipe node_modules at every boot.
+ensure_deps_packages_match() {
+  local root="$1"
+  local src="$2"
   local node_bin=""
   node_bin="$(command -v node 2>/dev/null || true)"
   if [[ -z "$node_bin" ]]; then
-    ensure_deps_log WARN "node not found; skipping lockfile content compare"
+    ensure_deps_log WARN "node not found; skipping lockfile compare"
     return 0
   fi
-  "$node_bin" - "$src" "$installed" <<'NODE'
+  local detail="" code=0
+  detail="$("$node_bin" - "$root" "$src" <<'NODE'
 const fs = require("fs");
-function sortValue(value) {
-  if (Array.isArray(value)) return value.map(sortValue);
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const key of Object.keys(value).sort()) out[key] = sortValue(value[key]);
-    return out;
-  }
-  return value;
-}
-function packagesOf(file) {
-  const data = JSON.parse(fs.readFileSync(file, "utf8"));
-  const packages = { ...(data.packages || {}) };
-  delete packages[""];
-  return JSON.stringify(sortValue(packages));
-}
+const path = require("path");
+const root = process.argv[2];
+const lockPath = process.argv[3];
+let data;
 try {
-  const same = packagesOf(process.argv[2]) === packagesOf(process.argv[3]);
-  process.exit(same ? 0 : 1);
+  data = JSON.parse(fs.readFileSync(lockPath, "utf8"));
 } catch {
   process.stderr.write("ensure-deps: could not parse lockfile\n");
+  process.exit(2);
+}
+const mismatches = [];
+for (const [key, meta] of Object.entries(data.packages || {})) {
+  if (!key || !meta || typeof meta !== "object") continue;
+  const version = meta.version;
+  if (typeof version !== "string" || !version) continue;
+  let installed = null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(root, key, "package.json"), "utf8"));
+    installed = typeof parsed.version === "string" ? parsed.version : null;
+  } catch {
+    installed = null;
+  }
+  if (installed === version) continue;
+  if (installed == null && (meta.optional === true || meta.dev === true)) continue;
+  mismatches.push(key);
+}
+if (mismatches.length > 0) {
+  process.stdout.write(mismatches.slice(0, 3).join(", "));
   process.exit(1);
 }
+NODE
+)" || code=$?
+  if [[ "$code" -eq 0 ]]; then
+    return 0
+  fi
+  if [[ "$code" -eq 1 ]]; then
+    printf '%s\n' "${detail:-installed packages differ}"
+    return 1
+  fi
+  ensure_deps_log WARN "could not compare installed packages to package-lock.json"
+  return 1
+}
+
+# Return 0 when registry.npmjs.org:443 accepts a connection.
+ensure_deps_registry_up() {
+  local node_bin=""
+  node_bin="$(command -v node 2>/dev/null || true)"
+  if [[ -z "$node_bin" ]]; then
+    return 1
+  fi
+  "$node_bin" <<'NODE'
+const net = require("net");
+const host = process.env.X_COMBOT_NPM_REGISTRY_HOST || "registry.npmjs.org";
+const port = Number(process.env.X_COMBOT_NPM_REGISTRY_PORT || 443);
+const socket = net.connect({ host, port });
+const timer = setTimeout(() => {
+  socket.destroy();
+  process.exit(1);
+}, 3000);
+socket.on("connect", () => {
+  clearTimeout(timer);
+  socket.end();
+  process.exit(0);
+});
+socket.on("error", () => {
+  clearTimeout(timer);
+  process.exit(1);
+});
 NODE
 }
 
@@ -137,7 +192,6 @@ ensure_deps_install_reason() {
   local root="$1"
   local tsx="${root}/node_modules/.bin/tsx"
   local src="${root}/package-lock.json"
-  local installed="${root}/node_modules/.package-lock.json"
 
   if [[ ! -x "$tsx" ]]; then
     printf 'missing %s\n' "$tsx"
@@ -146,16 +200,9 @@ ensure_deps_install_reason() {
   if [[ ! -f "$src" ]]; then
     return 0
   fi
-  if [[ ! -f "$installed" ]]; then
-    printf 'missing %s\n' "$installed"
-    return 0
-  fi
-  if [[ "$src" -nt "$installed" ]]; then
-    printf '%s older than %s\n' "$installed" "$src"
-    return 0
-  fi
-  if ! ensure_deps_locks_match "$src" "$installed"; then
-    printf '%s inconsistent with %s\n' "$installed" "$src"
+  local detail=""
+  if ! detail="$(ensure_deps_packages_match "$root" "$src")"; then
+    printf '%s inconsistent with %s\n' "${detail:-installed packages}" "$src"
     return 0
   fi
 }
@@ -187,7 +234,15 @@ ensure_deps_install() {
     ensure_deps_log INFO "node_modules ok"
     exit 0
   fi
+  if [[ -x "${root}/node_modules/.bin/tsx" ]] && ! ensure_deps_registry_up; then
+    ensure_deps_log WARN "node_modules differ (${reason}) but the npm registry is unreachable; keeping the installed modules"
+    exit 0
+  fi
   if [[ -z "$npm_bin" || ! -x "$npm_bin" ]]; then
+    if [[ -x "${root}/node_modules/.bin/tsx" ]]; then
+      ensure_deps_log WARN "npm not found (${reason}); keeping the installed modules"
+      exit 0
+    fi
     ensure_deps_log ERROR "npm not found; not starting (${reason})"
     exit 1
   fi
@@ -208,6 +263,10 @@ ensure_deps_install() {
     set -e
     if [[ "$code" -ne 0 ]]; then
       rm -f "$outfile"
+      if [[ -x "${root}/node_modules/.bin/tsx" ]]; then
+        ensure_deps_log WARN "npm install failed exit=${code}; existing modules are usable, starting anyway"
+        exit 0
+      fi
       ensure_deps_log ERROR "npm install failed exit=${code}"
       if [[ "$code" -ge 1 && "$code" -le 255 ]]; then
         exit "$code"

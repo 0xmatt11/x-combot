@@ -59,6 +59,7 @@ import {
   createChatHistory,
   HistoryReadBackoff,
   isHistoryEndpointBackoff,
+  loadMediaBackfillDecryptAttempts,
   LOCAL_ASK_RECENT_MESSAGES,
   type ChatHistory,
   type ChatHistoryOptions,
@@ -534,6 +535,11 @@ export interface EngineDeps {
    * One events page per call. Never runs on the message path.
    */
   chatMediaBackfillEnabled?: boolean;
+  /**
+   * Undecrypted events pages before the catch-up marks the remaining files
+   * unavailable and stops reading that chat. Default 5.
+   */
+  mediaBackfillDecryptAttempts?: number;
 }
 
 /**
@@ -670,6 +676,7 @@ export class ModerationEngine {
   private readonly historyBackoff = new HistoryReadBackoff();
   /** Older-attachment catch-up. Default on. The poller calls it after live reads. */
   private readonly chatMediaBackfillEnabled: boolean;
+  private readonly mediaBackfillDecryptAttempts: number;
 
   constructor(
     private readonly store: Store,
@@ -686,6 +693,8 @@ export class ModerationEngine {
     });
     this.chatHistory = createChatHistory(store.db, deps.chatHistory ?? {});
     this.chatMediaBackfillEnabled = deps.chatMediaBackfillEnabled !== false;
+    this.mediaBackfillDecryptAttempts =
+      deps.mediaBackfillDecryptAttempts ?? loadMediaBackfillDecryptAttempts();
     this.deps.chatMediaBackup?.attach(this.chatHistory);
     if (this.chatHistory.enabled && this.chatHistory.hasRetentionLimit()) {
       this.chatHistory.prune();
@@ -5784,12 +5793,31 @@ export class ModerationEngine {
       if (noted.noHash) noHash += 1;
     }
     if (page.decryptIncomplete) {
+      const attempts = this.chatHistory.noteMediaBackfillUndecrypted(next.conversationId);
+      const limit = this.mediaBackfillDecryptAttempts;
+      const remaining = this.chatHistory.remainingMediaMessages(next.conversationId);
+      if (attempts >= limit) {
+        const unavailable = this.chatHistory.markUnresolvedMediaUnavailable(next.conversationId);
+        this.chatHistory.saveMediaBackfillPage({
+          conversationId: next.conversationId,
+          cursor: null,
+          done: true,
+          queued,
+          noHash,
+          unavailable,
+        });
+        log.warn(
+          `Chat media backfill gave up after ${attempts} undecrypted page(s) conversation=${next.conversationId} pages=${next.pages} queued=${queued} unavailable=${unavailable} remaining=${this.chatHistory.remainingMediaMessages(next.conversationId)}`,
+        );
+        return true;
+      }
       this.chatHistory.touchMediaBackfill(next.conversationId);
       log.warn(
-        `Chat media backfill left a page undecrypted conversation=${next.conversationId} pages=${next.pages} queued=${queued} remaining=${this.chatHistory.remainingMediaMessages(next.conversationId)}`,
+        `Chat media backfill left a page undecrypted conversation=${next.conversationId} pages=${next.pages} queued=${queued} remaining=${remaining} attempt=${attempts}/${limit}`,
       );
       return true;
     }
+    this.chatHistory.resetMediaBackfillUndecrypted(next.conversationId);
     const finished = !page.nextToken;
     const unavailable = finished ? this.chatHistory.markUnresolvedMediaUnavailable(next.conversationId) : 0;
     const remaining = this.chatHistory.remainingMediaMessages(next.conversationId);

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModerationEngine } from "../src/bot/engine.js";
 import { ChatActivityIntake } from "../src/chat/activity.js";
 import {
@@ -124,6 +124,11 @@ class TrackingHttp implements ChatHttp {
   memberErrorFor = new Set<string>();
   memberRateLimitFor = new Set<string>();
   pages = new Map<string, RawChatEventsPage[]>();
+  inboxIds: string[] = [];
+
+  async listConversations() {
+    return { data: this.inboxIds.map((id) => ({ id, type: "group" })) };
+  }
 
   async getConversationEvents(conversationId: string): Promise<RawChatEventsPage> {
     this.eventGets.push(conversationId);
@@ -211,7 +216,7 @@ describe("ChatPoller skips conversations this account left", () => {
     const poller = new ChatPoller(service, store, engine, 12_000, [LIVE, DEAD], 50, 12_000, {
       now: options?.now,
     });
-    return { http, service, poller };
+    return { http, service, poller, store };
   }
 
   it("stops polling a 404 not-a-participant group until backoff expires", async () => {
@@ -239,6 +244,68 @@ describe("ChatPoller skips conversations this account left", () => {
     await poller.pollOnce();
     expect(http.memberGets.filter((id) => id === DEAD)).toHaveLength(2);
     expect(service.isConversationInaccessible(DEAD)).toBe(true);
+  });
+
+  it("does not clear a 6h skip when the inbox lists the group again", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const store = new Store(":memory:");
+    stores.push(store);
+    store.authorizeChat(LIVE);
+    store.authorizeChat(DEAD);
+    const http = new TrackingHttp();
+    http.inboxIds = [LIVE, DEAD];
+    http.pages.set(LIVE, [{ data: [] }, { data: [] }]);
+    http.pages.set(DEAD, [{ data: [{ id: "evt-dead", sender_id: "alice-1", encoded_event: "blob" }] }]);
+    http.memberErrorFor.add(DEAD);
+    const service = new ChatService(http, new FakeCipher(), store);
+    const engine = new ModerationEngine(store, new RoutedXClient(new MockXClient({ id: "bot-1", username: "miladybot" }), service), runtime());
+    const poller = new ChatPoller(service, store, engine, 12_000, [LIVE, DEAD], 50, 12_000, {
+      policy: chatListenPolicy({ mode: "all" }),
+      discoveryIntervalMs: 0,
+    });
+    try {
+      await poller.pollOnce();
+      expect(service.isConversationInaccessible(DEAD)).toBe(true);
+      const members = http.memberGets.filter((id) => id === DEAD).length;
+      const events = http.eventGets.filter((id) => id === DEAD).length;
+      const skips = warn.mock.calls.filter((call) => String(call[0]).includes("Retrying in 6h"));
+      expect(skips).toHaveLength(1);
+      expect(String(skips[0]?.[0])).not.toContain("inbox lists");
+
+      await poller.pollOnce();
+      expect(service.isConversationInaccessible(DEAD)).toBe(true);
+      expect(http.memberGets.filter((id) => id === DEAD)).toHaveLength(members);
+      expect(http.eventGets.filter((id) => id === DEAD)).toHaveLength(events);
+      expect(warn.mock.calls.filter((call) => String(call[0]).includes("Retrying in 6h"))).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("re-seeds a stored watermark only when X_COMBOT_SKIP_BACKLOG=1", async () => {
+    const quiet = vi.spyOn(console, "info").mockImplementation(() => {});
+    const first = setup();
+    first.store.setWatermark(`chat_events:${LIVE}`, "old-watermark");
+    first.http.pages.set(LIVE, [{ data: [{ id: "newest-evt", sender_id: "alice-1", encoded_event: "blob" }] }]);
+    first.http.pages.set(DEAD, [{ data: [] }]);
+    await first.poller.pollOnce();
+    expect(quiet.mock.calls.some((call) => String(call[0]).includes("Skip-backlog"))).toBe(false);
+    quiet.mockRestore();
+
+    process.env.X_COMBOT_SKIP_BACKLOG = "1";
+    const logged = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const second = setup();
+      second.store.setWatermark(`chat_events:${LIVE}`, "old-watermark");
+      second.http.pages.set(LIVE, [{ data: [{ id: "newest-evt", sender_id: "alice-1", encoded_event: "blob" }] }]);
+      second.http.pages.set(DEAD, [{ data: [] }]);
+      await second.poller.pollOnce();
+      expect(second.store.getWatermark(`chat_events:${LIVE}`)).toBe("newest-evt");
+      expect(logged.mock.calls.some((call) => String(call[0]).includes("Skip-backlog"))).toBe(true);
+    } finally {
+      delete process.env.X_COMBOT_SKIP_BACKLOG;
+      logged.mockRestore();
+    }
   });
 
   it("resumes a skipped group when Activity or inbox discovery sees it again", async () => {

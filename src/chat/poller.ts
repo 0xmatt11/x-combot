@@ -171,6 +171,8 @@ export class ChatPoller {
   private idleMs: number;
   private readonly policy: ChatListenPolicy;
   private readonly ids = new Set<string>();
+  /** Conversations whose stored watermark was re-seeded because X_COMBOT_SKIP_BACKLOG=1. */
+  private readonly backlogSkipped = new Set<string>();
   private readonly pending = new Set<string>();
   private cursor = 0;
   private readonly discoveryIntervalMs: number;
@@ -305,7 +307,7 @@ export class ChatPoller {
   observeFromActivity(conversationId: string, eventId?: string): void {
     if (!acceptsChatGroup(this.policy, conversationId)) return;
     this.noteActive(conversationId);
-    this.noteConversation(conversationId);
+    this.noteConversation(conversationId, "activity");
     if (!eventId) return;
     const key = watermarkKey(conversationId);
     if (this.store.getWatermark(key)) return;
@@ -449,9 +451,15 @@ export class ChatPoller {
     }
   }
 
-  private noteConversation(conversationId: string): boolean {
+  private noteConversation(conversationId: string, source: "activity" | "inbox" = "inbox"): boolean {
     if (!acceptsChatGroup(this.policy, conversationId)) return false;
-    this.chat.clearConversationInaccessible?.(conversationId);
+    const known = this.ids.has(conversationId);
+    // The inbox keeps listing a group this account has left. Clearing the skip
+    // on every refresh made the 6h backoff a discovery-interval retry.
+    // Activity, or the first time we see the id, still clears it.
+    if (source === "activity" || !known) {
+      this.chat.clearConversationInaccessible?.(conversationId);
+    }
     if (this.ids.has(conversationId)) return false;
     this.ids.add(conversationId);
     this.pending.add(conversationId);
@@ -648,6 +656,18 @@ export class ChatPoller {
   ): Promise<{ sawNew: boolean; seeded: boolean }> {
     const key = watermarkKey(conversationId);
     const watermark = this.store.getWatermark(key);
+    // X_COMBOT_SKIP_BACKLOG=1 re-seeds each stored watermark at the newest
+    // message on the first poll of this process. A stale database does not
+    // replay the messages in between. Unset, the watermark is unchanged.
+    if (watermark && process.env.X_COMBOT_SKIP_BACKLOG === "1" && !this.backlogSkipped.has(conversationId)) {
+      this.backlogSkipped.add(conversationId);
+      const seed = await this.chat.pullNew(conversationId, undefined, this.maxResults);
+      this.store.setWatermark(key, seed.newestId ?? "empty");
+      log.info(
+        `Skip-backlog: re-seeded Chat watermark for ${conversationId} from ${watermark} to ${seed.newestId ?? "empty"}; messages in between are not replayed.`,
+      );
+      return { sawNew: false, seeded: true };
+    }
     const pulled = await this.chat.pullNew(conversationId, watermark, this.maxResults);
     for (const event of pulled.events) {
       this.noteActive(conversationId, eventTimeMs(event));

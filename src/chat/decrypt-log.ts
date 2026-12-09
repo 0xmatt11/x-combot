@@ -2,6 +2,15 @@ import { log } from "../log.js";
 
 /** Same ciphertext failing every poll should not print a warning each interval. */
 export const DECRYPT_WARN_INTERVAL_MS = 60_000;
+/**
+ * A sender with no signing key (often a read receipt) fails on every poll.
+ * One line per sender, then a long quiet period with a suppressed count.
+ */
+export const DECRYPT_SIGNING_KEY_WARN_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+export function isMissingSigningKeyError(message: string): boolean {
+  return /no matching signing key|no signing key/i.test(message);
+}
 
 interface WarnWindow {
   at: number;
@@ -10,13 +19,30 @@ interface WarnWindow {
 
 const windows = new Map<string, WarnWindow>();
 
+export function logCollapsedWarning(
+  key: string,
+  message: string,
+  intervalMs: number,
+  now = Date.now(),
+): void {
+  const state = windows.get(key);
+  if (state && now - state.at < intervalMs) {
+    state.suppressed += 1;
+    return;
+  }
+  const suppressed = state?.suppressed ?? 0;
+  windows.set(key, { at: now, suppressed: 0 });
+  const extra = suppressed > 0 ? ` (${suppressed} similar warning(s) suppressed)` : "";
+  log.warn(`${message}${extra}`);
+}
+
 export function logDecryptErrors(
   conversationId: string,
   errors: Record<string, string>,
   now = Date.now(),
   options?: { firstSight?: boolean },
 ): void {
-  const entries = Object.entries(errors);
+  const entries = Object.entries(errors).filter(([, message]) => !isMissingSigningKeyError(message));
   if (entries.length === 0) return;
   const state = windows.get(conversationId);
   if (state && now - state.at < DECRYPT_WARN_INTERVAL_MS) {

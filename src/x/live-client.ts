@@ -34,6 +34,7 @@ import {
   type XClient,
 } from "./client.js";
 import { openDedicatedActivityStream } from "../chat/activity-connection.js";
+import { API_FETCH_BYTES_TIMEOUT_MS, fetchWithTransientRetry } from "./fetch-retry.js";
 import {
   accessTokenNeedsRefresh,
   clearReauthMarker,
@@ -762,7 +763,7 @@ export class LiveXClient implements XClient {
       init.body = JSON.stringify(options.json);
     }
 
-    const response = await fetch(url, init);
+    const response = await fetchWithTransientRetry(url, init);
     if (response.status === 401 && !appBearer && options.retryAuth !== false) {
       await this.refreshAccessToken();
       return this.request<T>(pathname, { ...options, retryAuth: false });
@@ -808,10 +809,10 @@ export class LiveXClient implements XClient {
   private async requestBytes(pathname: string, maxBytes?: number, retryAuth = true): Promise<Uint8Array> {
     await this.ensureFreshToken();
     const url = new URL(pathname, API_BASE);
-    const response = await fetch(url, {
+    const response = await fetchWithTransientRetry(url, {
       method: "GET",
       headers: { Authorization: `Bearer ${this.tokens.accessToken}` },
-    });
+    }, { timeoutMs: API_FETCH_BYTES_TIMEOUT_MS });
     if (response.status === 401 && retryAuth) {
       await response.body?.cancel().catch(() => undefined);
       await this.refreshAccessToken();

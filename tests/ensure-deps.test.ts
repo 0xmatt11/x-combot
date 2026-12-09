@@ -66,9 +66,10 @@ fi
 if [[ -n "\${NPM_SLEEP:-}" ]]; then
   sleep "\${NPM_SLEEP}"
 fi
-mkdir -p "\${NPM_REPO}/node_modules/.bin"
+mkdir -p "\${NPM_REPO}/node_modules/.bin" "\${NPM_REPO}/node_modules/leftpad"
 printf '#!/bin/sh\\nexit 0\\n' > "\${NPM_REPO}/node_modules/.bin/tsx"
 chmod +x "\${NPM_REPO}/node_modules/.bin/tsx"
+printf '%s\\n' '{"name":"leftpad","version":"1.0.0"}' > "\${NPM_REPO}/node_modules/leftpad/package.json"
 cp "\${NPM_REPO}/package-lock.json" "\${NPM_REPO}/node_modules/.package-lock.json"
 touch "\${NPM_REPO}/node_modules/.package-lock.json"
 exit 0
@@ -92,6 +93,12 @@ function writeTsx(root: string): void {
   const tsx = path.join(bin, "tsx");
   writeFileSync(tsx, "#!/bin/sh\nexit 0\n");
   chmodSync(tsx, 0o755);
+}
+
+function writePackage(root: string, name: string, version: string): void {
+  const dir = path.join(root, "node_modules", name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name, version }));
 }
 
 function childEnv(root: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
@@ -171,16 +178,17 @@ describe("ensure-deps", () => {
     }
   });
 
-  it("skips install when tsx exists and the hidden lock matches", () => {
+  it("skips install when installed versions match, even if the hidden lock differs", () => {
     const root = makeRepo();
     try {
       writeTsx(root);
+      writePackage(root, "leftpad", "1.0.0");
       const hidden = path.join(root, "node_modules", ".package-lock.json");
-      writeFileSync(hidden, hiddenLock);
+      writeFileSync(hidden, hiddenLock.replace('"version": "1.0.0"', '"version": "1.0.0", "license": "MIT"'));
       const now = new Date();
       const older = new Date(now.getTime() - 60_000);
-      utimesSync(path.join(root, "package-lock.json"), older, older);
-      utimesSync(hidden, now, now);
+      utimesSync(hidden, older, older);
+      utimesSync(path.join(root, "package-lock.json"), now, now);
       const { result, bot, npm } = run(root);
       expect(result.status).toBe(0);
       expect(npm).toBe("");
@@ -191,45 +199,68 @@ describe("ensure-deps", () => {
     }
   });
 
-  it("runs npm ci when the hidden lock is older than package-lock.json", () => {
+  it("does not reinstall when only the lockfile mtime is newer", () => {
     const root = makeRepo();
     try {
       writeTsx(root);
-      const hidden = path.join(root, "node_modules", ".package-lock.json");
-      writeFileSync(hidden, hiddenLock);
+      writePackage(root, "leftpad", "1.0.0");
       const now = new Date();
-      const older = new Date(now.getTime() - 60_000);
-      utimesSync(hidden, older, older);
       utimesSync(path.join(root, "package-lock.json"), now, now);
       const { result, bot, npm } = run(root);
       expect(result.status).toBe(0);
-      expect(npmLines(npm)).toEqual(["ci --no-audit --no-fund"]);
-      expect(bot).toContain("older than");
-      expect(bot).toContain("npm ci succeeded exit=0");
+      expect(npm).toBe("");
+      expect(bot).toContain("node_modules ok");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it("runs npm ci when installed packages differ", () => {
+  it("runs npm ci when an installed package version differs", () => {
     const root = makeRepo();
     try {
       writeTsx(root);
-      const hidden = path.join(root, "node_modules", ".package-lock.json");
-      const drifted = hiddenLock.replace(
-        '"node_modules/leftpad": {\n      "version": "1.0.0"\n    }',
-        '"node_modules/leftpad": {\n      "version": "9.9.9"\n    }',
-      );
-      expect(drifted).not.toBe(hiddenLock);
-      writeFileSync(hidden, drifted);
-      const now = new Date();
-      const older = new Date(now.getTime() - 60_000);
-      utimesSync(path.join(root, "package-lock.json"), older, older);
-      utimesSync(hidden, now, now);
+      writePackage(root, "leftpad", "9.9.9");
       const { result, bot, npm } = run(root);
       expect(result.status).toBe(0);
       expect(npmLines(npm)).toEqual(["ci --no-audit --no-fund"]);
       expect(bot).toContain("inconsistent with");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores a missing optional package", () => {
+    const root = makeRepo();
+    try {
+      writeTsx(root);
+      writePackage(root, "leftpad", "1.0.0");
+      const lock = sourceLock.replace(
+        '"node_modules/leftpad": {\n      "version": "1.0.0"\n    }',
+        `"node_modules/leftpad": {\n      "version": "1.0.0"\n    },\n    "node_modules/other-os": {\n      "version": "1.2.3",\n      "optional": true\n    }`,
+      );
+      writeFileSync(path.join(root, "package-lock.json"), lock);
+      const { result, bot, npm } = run(root);
+      expect(result.status).toBe(0);
+      expect(npm).toBe("");
+      expect(bot).toContain("node_modules ok");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps usable modules when the registry is unreachable", () => {
+    const root = makeRepo();
+    try {
+      writeTsx(root);
+      writePackage(root, "leftpad", "9.9.9");
+      const { result, bot, npm } = run(root, {
+        X_COMBOT_NPM_REGISTRY_HOST: "127.0.0.1",
+        X_COMBOT_NPM_REGISTRY_PORT: "1",
+      });
+      expect(result.status).toBe(0);
+      expect(npm).toBe("");
+      expect(bot).toContain("registry is unreachable");
+      expect(existsSync(path.join(root, "node_modules", ".bin", "tsx"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

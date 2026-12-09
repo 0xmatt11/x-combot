@@ -20,7 +20,13 @@ mkdir -p "${ROOT}/logs" "$(dirname "${BOOT_LOG}")"
 # Keep boot diagnostics out of bot.log noise unless we need an operator-visible warn.
 exec >>"${BOOT_LOG}" 2>&1
 
-ts() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
+ts() {
+  if [[ -n "${LOG_TZ:-}" ]]; then
+    TZ="$LOG_TZ" date +%Y-%m-%dT%H:%M:%S.%3N%:z
+  else
+    date +%Y-%m-%dT%H:%M:%S.%3N%:z
+  fi
+}
 
 # Image refresh can restore the repo and wipe /usr/local/bin/start-sand-box.
 # Log the reinstall command only. Do not run sudo from boot.
@@ -46,7 +52,8 @@ if [[ ! -d "${ROOT}" ]]; then
 fi
 
 # Full paths matter: boot env is minimal (no interactive profile).
-export PATH="/usr/local/bin:/usr/bin:/bin:${ROOT}/node_modules/.bin:${PATH:-}"
+# Caller's PATH stays first so nvm/node wins over /usr/bin.
+export PATH="${PATH:+$PATH:}/usr/local/bin:/usr/bin:/bin:${ROOT}/node_modules/.bin"
 
 if [[ -f "${PIDFILE}" ]]; then
   old="$(tr -dc '0-9' <"${PIDFILE}" 2>/dev/null || true)"
