@@ -1,9 +1,10 @@
+import path from "node:path";
 import { runCycle } from "../src/update/cycle.js";
-import { loadUpdateConfig } from "../src/update/config.js";
+import { applyEnvFile, loadUpdateConfig } from "../src/update/config.js";
 import type { UpdateTrigger } from "../src/update/decide.js";
 import { createGitHost } from "../src/update/host.js";
 import { appendLog, notifierFromEnv } from "../src/update/notify.js";
-import { requestToTrigger, takeNextRequest } from "../src/update/requests.js";
+import { nextTickTrigger } from "../src/update/requests.js";
 import { formatReleaseLabel, shortSha } from "../src/update/semver.js";
 import { acquireLock, loadState, lockPathFor, saveState } from "../src/update/state.js";
 
@@ -11,7 +12,9 @@ const command = process.argv[2] ?? "status";
 const rest = process.argv.slice(3).filter((arg) => arg !== "--dry-run");
 const dryFlag = process.argv.includes("--dry-run");
 
-const config = loadUpdateConfig();
+const root = process.env.XCOMBOT_UPDATE_ROOT?.trim() || process.cwd();
+applyEnvFile(path.join(root, ".env"), process.env);
+const config = loadUpdateConfig(process.env, root);
 const dryRun = dryFlag || config.dryRun;
 
 if (command === "status" || command === "versions") {
@@ -25,7 +28,7 @@ if (!release) process.exit(0);
 let code = 0;
 try {
   const state = loadState(config.stateDir, config.branch);
-  const trigger = triggerFor(command, rest, state);
+  const trigger = triggerFor(command, rest, dryRun);
   if (!trigger) {
     usage();
     code = 2;
@@ -56,15 +59,8 @@ try {
 }
 process.exit(code);
 
-function triggerFor(
-  name: string,
-  args: string[],
-  state: ReturnType<typeof loadState>,
-): UpdateTrigger | undefined {
-  if (name === "tick") {
-    const request = takeNextRequest(stateDir());
-    return request ? requestToTrigger(request) : { kind: "auto" };
-  }
+function triggerFor(name: string, args: string[], dry: boolean): UpdateTrigger | undefined {
+  if (name === "tick") return nextTickTrigger(stateDir(), dry);
   if (name === "update-now") return { kind: "update-now" };
   if (name === "rollback") return { kind: "rollback", ref: args[0] };
   if (name === "pin" || name === "pause") return { kind: "pin" };

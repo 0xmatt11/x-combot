@@ -1,4 +1,6 @@
+import fs from "node:fs";
 import path from "node:path";
+import dotenv from "dotenv";
 
 export interface UpdateConfig {
   root: string;
@@ -26,6 +28,18 @@ export interface UpdateConfig {
 }
 
 const MB = 1024 * 1024;
+
+/**
+ * Fill unset variables from the checkout env file.
+ * Values already in the environment win, including ones set by the service unit.
+ */
+export function applyEnvFile(file: string, env: NodeJS.ProcessEnv): void {
+  if (!fs.existsSync(file)) return;
+  const parsed = dotenv.parse(fs.readFileSync(file));
+  for (const [key, value] of Object.entries(parsed)) {
+    if (env[key] === undefined) env[key] = value;
+  }
+}
 
 export function resolveUpdatePaths(root: string, stateDir?: string): { root: string; stateDir: string } {
   const resolvedRoot = path.resolve(root);

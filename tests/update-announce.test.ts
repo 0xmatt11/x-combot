@@ -9,7 +9,15 @@ import { Store } from "../src/store.js";
 import type { BotRuntimeConfig, DmEvent, XUser } from "../src/types.js";
 import { MockXClient } from "../src/x/mock-client.js";
 import { formatGroupAnnouncement } from "../src/update/announce-text.js";
-import { deliverPendingAnnouncement, selectAnnouncementGroups } from "../src/update/announce.js";
+import {
+  canAnnounceIn,
+  deliverPendingAnnouncement,
+  selectAnnouncementGroups,
+  startReleaseAnnouncements,
+} from "../src/update/announce.js";
+import { applyEnvFile, loadUpdateConfig } from "../src/update/config.js";
+import { planModuleSwap } from "../src/update/host.js";
+import { nextTickTrigger, peekNextRequest, takeNextRequest, writeRequest } from "../src/update/requests.js";
 import {
   notesFromChangelog,
   notesFromCommits,
@@ -19,7 +27,7 @@ import {
 } from "../src/update/changelog.js";
 import { executeOwnerUpdateCommand } from "../src/update/chat.js";
 import { bumpSemver, formatStatusVersion } from "../src/update/semver.js";
-import { emptyState, saveState } from "../src/update/state.js";
+import { emptyState, loadState, saveState } from "../src/update/state.js";
 
 const INTERNAL = "patched src/update/host.ts token check and opened port 9";
 const PUBLIC = "You can roll back from chat.";
@@ -162,6 +170,10 @@ describe("announcement delivery", () => {
       }),
     ).toEqual(["222"]);
     expect(selectAnnouncementGroups({ ownerId: "", globalAdminIds: [], groups })).toEqual([]);
+    expect(canAnnounceIn("g2029561975647150382", () => false)).toBe(false);
+    expect(canAnnounceIn("g2029561975647150382", () => true)).toBe(true);
+    expect(canAnnounceIn("111", () => false)).toBe(true);
+    expect(canAnnounceIn("111-222", () => true)).toBe(false);
   });
 
   it("spaces posts and does not announce the same commit twice", async () => {
@@ -217,6 +229,71 @@ describe("announcement delivery", () => {
     expect(again.posted).toBe(0);
   });
 
+  it("keeps a pause written while the posts are going out", async () => {
+    const dir = temp();
+    const sha = "abc1234abc1234abc1234abc1234abc1234abc12";
+    const state = emptyState();
+    state.currentSha = "old";
+    state.pendingAnnounce = { sha, version: "1.1.0", at: "t", source: "auto" };
+    saveState(dir, state);
+    fs.writeFileSync(path.join(dir, "CHANGELOG.md"), "## Unreleased\n\n### Public\n\n- A note.\n");
+    await deliverPendingAnnouncement({
+      root: dir,
+      stateDir: dir,
+      ownerId: "owner",
+      configuredOwnerId: "owner",
+      globalAdminIds: [],
+      groups: [{ id: "111", adminIds: [] }],
+      commitSubjects: [],
+      gapMs: 0,
+      sleep: async () => {},
+      send: async () => {
+        const latest = loadState(dir);
+        latest.pin = { at: "t", reason: "Paused by the owner." };
+        latest.currentSha = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        saveState(dir, latest);
+      },
+    });
+    const saved = loadState(dir);
+    expect(saved.pin?.reason).toMatch(/paused/i);
+    expect(saved.currentSha).toMatch(/^e+$/);
+    expect(saved.pendingAnnounce).toBeUndefined();
+    expect(saved.announcedGroups[sha]).toEqual(["111"]);
+  });
+
+  it("posts a note that was saved after the process had already looked", async () => {
+    const dir = temp();
+    fs.writeFileSync(path.join(dir, "CHANGELOG.md"), "## Unreleased\n\n### Public\n\n- Hello.\n");
+    const sent: string[] = [];
+    const handle = startReleaseAnnouncements({
+      root: dir,
+      stateDir: dir,
+      ownerId: "owner",
+      globalAdminIds: [],
+      pollMs: 20,
+      groups: () => [{ id: "111", adminIds: [] }],
+      sendMessage: async (id) => {
+        sent.push(id);
+      },
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(sent).toEqual([]);
+      const state = emptyState();
+      state.pendingAnnounce = {
+        sha: "abc1234abc1234abc1234abc1234abc1234abc12",
+        version: "1.1.0",
+        at: "t",
+        source: "auto",
+      };
+      saveState(dir, state);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(sent).toEqual(["111"]);
+    } finally {
+      handle.stop();
+    }
+  });
+
   it("does not post when announcements are off or the update was not a success", async () => {
     const dir = temp();
     const state = emptyState();
@@ -240,6 +317,52 @@ describe("announcement delivery", () => {
       commitSubjects: [],
     });
     expect(off.posted).toBe(0);
+  });
+});
+
+describe("updater safety", () => {
+  it("quotes the service control command so systemd keeps the arguments", () => {
+    const unit = fs.readFileSync("deploy/systemd/x-combot-update.service.in", "utf8");
+    expect(unit).toContain(
+      'Environment="XCOMBOT_UPDATE_SYSTEMCTL=/usr/bin/sudo -n /usr/local/sbin/xcombot-service-ctl"',
+    );
+  });
+
+  it("installs the saved build dependencies on rollback and restores the backup after a failed switch", () => {
+    expect(
+      planModuleSwap({ npmCi: false, restoreModules: true, hasBackup: false, hasStaged: true }),
+    ).toBe("install-staged");
+    expect(
+      planModuleSwap({ npmCi: false, restoreModules: true, hasBackup: true, hasStaged: true }),
+    ).toBe("restore-backup");
+    expect(planModuleSwap({ npmCi: true, restoreModules: false, hasBackup: false, hasStaged: true })).toBe(
+      "install-staged",
+    );
+    expect(planModuleSwap({ npmCi: false, restoreModules: false, hasBackup: false, hasStaged: true })).toBe("keep");
+  });
+
+  it("lets an env file fill unset updater settings without overriding the process", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xcombot-env-"));
+    fs.writeFileSync(
+      path.join(dir, ".env"),
+      "XCOMBOT_UPDATE_BRANCH=develop\nXCOMBOT_UPDATE_KEEP=2\n",
+    );
+    const env: NodeJS.ProcessEnv = { XCOMBOT_UPDATE_KEEP: "9" };
+    applyEnvFile(path.join(dir, ".env"), env);
+    const config = loadUpdateConfig(env, dir);
+    expect(config.branch).toBe("develop");
+    expect(config.keepBuilds).toBe(9);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("leaves a queued request in place during a dry run", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xcombot-req-"));
+    writeRequest(dir, { id: "abc", action: "update-now", at: "2026-12-09T00:00:00.000Z", source: "chat" });
+    expect(nextTickTrigger(dir, true)).toEqual({ kind: "update-now" });
+    expect(peekNextRequest(dir)?.action).toBe("update-now");
+    expect(takeNextRequest(dir)?.action).toBe("update-now");
+    expect(peekNextRequest(dir)).toBeUndefined();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });
 

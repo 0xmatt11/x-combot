@@ -81,7 +81,7 @@ import {
   REFRESH_SHUTDOWN_WAIT_MS,
 } from "./x/live-client.js";
 import { RoutedXClient } from "./x/routed-client.js";
-import { startReleaseAnnouncements } from "./update/announce.js";
+import { canAnnounceIn, startReleaseAnnouncements } from "./update/announce.js";
 
 async function main(): Promise<void> {
   const env = loadEnv(true);
@@ -423,10 +423,13 @@ async function main(): Promise<void> {
     ownerId: env.botOwnerId,
     globalAdminIds: env.adminIds,
     groups: () =>
-      store.listKnownConversationIds().map((id) => ({
-        id,
-        adminIds: store.listConversationAdmins(id),
-      })),
+      store
+        .listKnownConversationIds()
+        .filter((id) => canAnnounceIn(id, (chatId) => store.isChatAuthorized(chatId)))
+        .map((id) => ({
+          id,
+          adminIds: store.listConversationAdmins(id),
+        })),
     sendMessage: async (conversationId, text) => {
       await xClient.sendMessage(conversationId, text);
     },

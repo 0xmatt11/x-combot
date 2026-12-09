@@ -117,23 +117,42 @@ async function buildTree(config: UpdateConfig, sha: string, npmCi: boolean): Pro
   return { ok: true, detail: "" };
 }
 
+export type ModuleSwap = "keep" | "restore-backup" | "install-staged";
+
+/** Which node_modules tree should be live after a checkout switch. */
+export function planModuleSwap(input: {
+  npmCi: boolean;
+  restoreModules: boolean;
+  hasBackup: boolean;
+  hasStaged: boolean;
+}): ModuleSwap {
+  if (input.restoreModules && input.hasBackup) return "restore-backup";
+  if (input.hasStaged && (input.npmCi || input.restoreModules)) return "install-staged";
+  return "keep";
+}
+
 async function switchCheckout(
   config: UpdateConfig,
   sha: string,
   input: { npmCi: boolean; restoreModules: boolean },
 ): Promise<void> {
-  if (input.restoreModules && fs.existsSync(moduleBackup(config.root))) {
-    fs.rmSync(path.join(config.root, "node_modules"), { recursive: true, force: true });
-    fs.renameSync(moduleBackup(config.root), path.join(config.root, "node_modules"));
-  } else if (input.npmCi) {
-    const staged = path.join(config.buildsDir, sha, "node_modules");
-    if (fs.existsSync(staged)) {
-      const live = path.join(config.root, "node_modules");
-      fs.rmSync(moduleBackup(config.root), { recursive: true, force: true });
-      if (fs.existsSync(live)) fs.renameSync(live, moduleBackup(config.root));
-      const copied = await run("cp", ["-a", staged, live], config.root, childEnv());
-      if (copied.code !== 0) throw new Error("Could not install the built dependencies.");
-    }
+  const staged = path.join(config.buildsDir, sha, "node_modules");
+  const live = path.join(config.root, "node_modules");
+  const backup = moduleBackup(config.root);
+  const action = planModuleSwap({
+    npmCi: input.npmCi,
+    restoreModules: input.restoreModules,
+    hasBackup: fs.existsSync(backup),
+    hasStaged: fs.existsSync(staged),
+  });
+  if (action === "restore-backup") {
+    fs.rmSync(live, { recursive: true, force: true });
+    fs.renameSync(backup, live);
+  } else if (action === "install-staged") {
+    fs.rmSync(backup, { recursive: true, force: true });
+    if (fs.existsSync(live)) fs.renameSync(live, backup);
+    const copied = await run("cp", ["-a", staged, live], config.root, childEnv());
+    if (copied.code !== 0) throw new Error("Could not install the built dependencies.");
   }
   await git(config.root, ["checkout", "--detach", sha]);
   applyOverlay(config);

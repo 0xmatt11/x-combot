@@ -47,6 +47,8 @@ export async function runCycle(input: {
   healthPollMs: number;
   requireStream: "auto" | "on" | "off";
   dryRun?: boolean;
+  /** Clock for the health window. Defaults to the time the replacement process is started. */
+  clock?: () => number;
   sleep?: (ms: number) => Promise<void>;
   notify?: OpsNotifier;
   log?: (line: string) => void;
@@ -116,7 +118,7 @@ export async function runCycle(input: {
       result: { ok: true, dryRun: false, plan, message: plan.reason, notify: false },
     };
   } catch (error) {
-    const message = "The update stopped before changing the live checkout.";
+    const message = "The update did not finish. Check the service before trying again.";
     log(error instanceof Error ? error.message : message);
     const plan: UpdatePlan = { action: "none", code: "unverified-tip", reason: message, notify: true };
     const result: CycleResult = { ok: false, dryRun: false, plan, message, notify: true };
@@ -146,6 +148,7 @@ async function deploy(
   const built = await input.host.build({ sha: plan.sha, npmCi: plan.npmCi });
   if (!built.ok) {
     log(built.detail || "Checks failed.");
+    await input.host.prune([plan.sha]);
     markBad(state, plan.sha, at, "checks");
     pushHistory(state, {
       sha: plan.sha,
@@ -181,33 +184,22 @@ async function deploy(
       notify: true,
     };
   }
-  await input.host.startService();
-  const health = await waitForHealth(input, sleep);
-  if (health.status !== "ready") {
-    await input.host.stopService().catch(() => undefined);
-    if (previousSha && previousSha !== plan.sha) {
-      await input.host.switchTo(previousSha, { npmCi: false, restoreModules: true });
-      await input.host.startService();
-    }
-    markBad(state, plan.sha, at, "health");
+  const started = await startOrRestore(input, sleep, log, previousSha, "deploy");
+  if (!started.ok) {
+    await input.host.prune([plan.sha]);
+    markBad(state, plan.sha, at, started.stage);
     pushHistory(state, {
       sha: plan.sha,
       version: plan.version,
       at,
       result: "rolled-back",
       action: "deploy",
-      note: health.reason,
+      note: started.message,
     });
     state.currentSha = previousSha;
     state.currentVersion = previousVersion;
     delete state.pendingAnnounce;
-    return {
-      ok: false,
-      dryRun: false,
-      plan,
-      message: "The new version failed its health check and was rolled back.",
-      notify: true,
-    };
+    return { ok: false, dryRun: false, plan, message: started.message, notify: true };
   }
   await input.host.discardModuleBackup();
   const dropped = rememberBuild(
@@ -275,21 +267,9 @@ async function rollback(
       notify: true,
     };
   }
-  await input.host.startService();
-  const health = await waitForHealth(input, sleep);
-  if (health.status !== "ready") {
-    await input.host.stopService().catch(() => undefined);
-    if (previousSha && previousSha !== plan.sha) {
-      await input.host.switchTo(previousSha, { npmCi: false, restoreModules: true }).catch(() => undefined);
-      await input.host.startService().catch(() => undefined);
-    }
-    return {
-      ok: false,
-      dryRun: false,
-      plan,
-      message: "The rolled-back version failed its health check.",
-      notify: true,
-    };
+  const started = await startOrRestore(input, sleep, log, previousSha, "rollback");
+  if (!started.ok) {
+    return { ok: false, dryRun: false, plan, message: started.message, notify: true };
   }
   state.currentSha = plan.sha;
   state.currentVersion = plan.version;
@@ -330,11 +310,50 @@ async function stopOrAbort(
   return { ok: true };
 }
 
+async function startOrRestore(
+  input: Parameters<typeof runCycle>[0],
+  sleep: (ms: number) => Promise<void>,
+  log: (line: string) => void,
+  previousSha: string | undefined,
+  kind: "deploy" | "rollback",
+): Promise<{ ok: true } | { ok: false; stage: "start" | "health"; message: string }> {
+  const startedAt = input.clock?.() ?? Date.now();
+  const noun = kind === "deploy" ? "The new version" : "The selected version";
+  try {
+    await input.host.startService();
+  } catch (error) {
+    log(error instanceof Error ? error.message : "start failed");
+    await restorePrevious(input, previousSha);
+    return { ok: false, stage: "start", message: `${noun} did not start and the previous checkout was restored.` };
+  }
+  const health = await waitForHealth(input, sleep, startedAt);
+  if (health.status === "ready") return { ok: true };
+  await restorePrevious(input, previousSha);
+  return {
+    ok: false,
+    stage: "health",
+    message:
+      kind === "deploy"
+        ? "The new version failed its health check and was rolled back."
+        : "The selected version failed its health check. The previous checkout was restored.",
+  };
+}
+
+async function restorePrevious(
+  input: Parameters<typeof runCycle>[0],
+  previousSha: string | undefined,
+): Promise<void> {
+  await input.host.stopService().catch(() => undefined);
+  if (!previousSha) return;
+  await input.host.switchTo(previousSha, { npmCi: false, restoreModules: true }).catch(() => undefined);
+  await input.host.startService().catch(() => undefined);
+}
+
 async function waitForHealth(
   input: Parameters<typeof runCycle>[0],
   sleep: (ms: number) => Promise<void>,
+  startedAt: number,
 ): Promise<{ status: "ready" | "pending" | "failed"; reason: string }> {
-  const startedAt = input.nowMs;
   let now = startedAt;
   let last: { status: "ready" | "pending" | "failed"; reason: string } = {
     status: "pending",

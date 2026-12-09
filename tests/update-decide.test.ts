@@ -205,7 +205,9 @@ describe("health check", () => {
 describe("update cycle", () => {
   function host(overrides?: {
     buildOk?: boolean;
+    failFirstStart?: boolean;
     health?: { serviceActive: boolean; logExcerpt: string; heartbeatMs?: number };
+    onHealth?: (sinceMs: number) => void;
   }): UpdateHost & { calls: string[] } {
     const calls: string[] = [];
     let instances = 0;
@@ -234,12 +236,17 @@ describe("update cycle", () => {
         calls.push(`switch:${sha.slice(0, 4)}`);
       },
       async startService() {
+        if (overrides?.failFirstStart && calls.filter((call) => call === "start").length === 0) {
+          calls.push("start");
+          throw new Error("start failed");
+        }
         if (instances > 0) throw new Error("already running");
         calls.push("start");
         instances = 1;
       },
-      async readHealth() {
+      async readHealth(sinceMs: number) {
         calls.push("health");
+        overrides?.onHealth?.(sinceMs);
         return health;
       },
       async discardModuleBackup() {
@@ -269,7 +276,7 @@ describe("update cycle", () => {
   it("does not switch or restart when checks fail, and remembers the commit", async () => {
     const fake = host({ buildOk: false });
     const ran = await runCycle({ trigger: { kind: "auto" }, state: state(), host: fake, ...cycle });
-    expect(fake.calls).toEqual(["fetch", "build"]);
+    expect(fake.calls).toEqual(["fetch", "build", "prune"]);
     expect(ran.result.ok).toBe(false);
     expect(ran.state.pendingAnnounce).toBeUndefined();
     expect(ran.state.bad.map((row) => row.sha)).toContain(NEW);
@@ -279,7 +286,18 @@ describe("update cycle", () => {
   it("rolls back and does not announce when the health check fails", async () => {
     const fake = host({ health: { serviceActive: false, logExcerpt: "" } });
     const ran = await runCycle({ trigger: { kind: "update-now" }, state: state(), host: fake, ...cycle });
-    expect(fake.calls).toEqual(["fetch", "build", "stop", "switch:bbbb", "start", "health", "stop", "switch:aaaa", "start"]);
+    expect(fake.calls).toEqual([
+      "fetch",
+      "build",
+      "stop",
+      "switch:bbbb",
+      "start",
+      "health",
+      "stop",
+      "switch:aaaa",
+      "start",
+      "prune",
+    ]);
     expect(ran.result.message).toMatch(/rolled back/i);
     expect(ran.state.pendingAnnounce).toBeUndefined();
     expect(ran.state.pin).toBeUndefined();
@@ -305,6 +323,38 @@ describe("update cycle", () => {
     expect(fake.calls).toEqual(["fetch"]);
     expect(ran.state).toEqual(before);
     expect(ran.result.dryRun).toBe(true);
+  });
+
+  it("rolls back when the new service fails to start", async () => {
+    const fake = host({ failFirstStart: true });
+    const ran = await runCycle({ trigger: { kind: "auto" }, state: state(), host: fake, ...cycle });
+    expect(fake.calls).toEqual(["fetch", "build", "stop", "switch:bbbb", "start", "stop", "switch:aaaa", "start", "prune"]);
+    expect(ran.result.ok).toBe(false);
+    expect(ran.result.message).toMatch(/previous checkout was restored/i);
+    expect(ran.state.pendingAnnounce).toBeUndefined();
+    expect(ran.state.currentSha).toBe(OLD);
+    expect(ran.state.bad.map((row) => row.sha)).toContain(NEW);
+  });
+
+  it("ignores a heartbeat written before the replacement process starts", async () => {
+    let since = 0;
+    const fake = host({
+      health: { serviceActive: true, logExcerpt: "Authenticated as @bot\n", heartbeatMs: 1_000 },
+      onHealth: (value) => {
+        since = value;
+      },
+    });
+    const ran = await runCycle({
+      trigger: { kind: "auto" },
+      state: state(),
+      host: fake,
+      ...cycle,
+      clock: () => 50_000,
+    });
+    expect(since).toBe(50_000);
+    expect(ran.result.ok).toBe(false);
+    expect(ran.state.currentSha).toBe(OLD);
+    expect(ran.state.pendingAnnounce).toBeUndefined();
   });
 
   it("pauses automatic updates after a manual rollback and does not announce", async () => {

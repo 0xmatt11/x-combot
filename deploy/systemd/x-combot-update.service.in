@@ -10,7 +10,7 @@ Group=@SERVICE_USER@
 WorkingDirectory=@INSTALL_ROOT@
 Environment=XCOMBOT_UPDATE_ROOT=@INSTALL_ROOT@
 Environment=XCOMBOT_UPDATE_STATE_DIR=@STATE_DIR@
-Environment=XCOMBOT_UPDATE_SYSTEMCTL=/usr/bin/sudo -n /usr/local/sbin/xcombot-service-ctl
+Environment="XCOMBOT_UPDATE_SYSTEMCTL=/usr/bin/sudo -n /usr/local/sbin/xcombot-service-ctl"
 Environment=HOME=@INSTALL_ROOT@
 ExecStart=@NODE_BIN@ @TSX@ @INSTALL_ROOT@/scripts/xcombot-update.ts tick
 TimeoutStartSec=30min

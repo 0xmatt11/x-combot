@@ -23,8 +23,22 @@ export function writeRequest(stateDir: string, request: UpdateRequest): string {
   return file;
 }
 
+/** Read the oldest request. Dry-run must not delete it. */
+export function peekNextRequest(stateDir: string): UpdateRequest | undefined {
+  return readNextRequest(stateDir, false);
+}
+
 /** Take the oldest request. The file is removed so a crash cannot run it twice. */
 export function takeNextRequest(stateDir: string): UpdateRequest | undefined {
+  return readNextRequest(stateDir, true);
+}
+
+export function nextTickTrigger(stateDir: string, dryRun: boolean): UpdateTrigger {
+  const request = dryRun ? peekNextRequest(stateDir) : takeNextRequest(stateDir);
+  return request ? requestToTrigger(request) : { kind: "auto" };
+}
+
+function readNextRequest(stateDir: string, consume: boolean): UpdateRequest | undefined {
   const dir = requestsDir(stateDir);
   if (!fs.existsSync(dir)) return undefined;
   const names = fs.readdirSync(dir).filter((name) => name.endsWith(".json")).sort();
@@ -33,14 +47,16 @@ export function takeNextRequest(stateDir: string): UpdateRequest | undefined {
   const file = path.join(dir, name);
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as UpdateRequest;
-    fs.unlinkSync(file);
+    if (consume) fs.unlinkSync(file);
     if (raw.action !== "update-now" && raw.action !== "rollback") return undefined;
     return raw;
   } catch {
-    try {
-      fs.unlinkSync(file);
-    } catch {
-      // Ignore a half-written file.
+    if (consume) {
+      try {
+        fs.unlinkSync(file);
+      } catch {
+        // Ignore a half-written file.
+      }
     }
     return undefined;
   }

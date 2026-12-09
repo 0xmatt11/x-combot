@@ -1,13 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isAdmin } from "../bot/parser.js";
+import { isChatGroupId } from "../chat/ids.js";
 import { isGroupConversation } from "../x/client.js";
 import { formatGroupAnnouncement } from "./announce-text.js";
 import { notesForDeploy, parseChangelog, type ChangelogEntry } from "./changelog.js";
 import { loadUpdateConfig } from "./config.js";
 import { drainOwnerOutbox } from "./notify.js";
 import { createGitHost } from "./host.js";
-import { loadState, saveState } from "./state.js";
+import { acquireLock, loadState, lockPathFor, saveState } from "./state.js";
 import { coercePackageVersion } from "./semver.js";
 
 export interface AnnounceGroup {
@@ -19,6 +20,13 @@ export interface AnnounceGroup {
  * Groups where the resolved owner is an admin in the bot's admin lists.
  * One-to-one conversation ids are not groups.
  */
+/** Encrypted groups stay quiet until the owner authorizes them. Classic groups are already moderated. */
+export function canAnnounceIn(id: string, isAuthorizedChat: (id: string) => boolean): boolean {
+  if (!isGroupConversation(id)) return false;
+  if (isChatGroupId(id)) return isAuthorizedChat(id);
+  return true;
+}
+
 export function selectAnnouncementGroups(input: {
   ownerId?: string;
   configuredOwnerId?: string;
@@ -102,8 +110,7 @@ export async function deliverPendingAnnouncement(input: {
   if (!pending) return { posted: 0 };
   if (state.announceEnabled === false) return { posted: 0 };
   if (state.announcedShas.includes(pending.sha)) {
-    delete state.pendingAnnounce;
-    saveState(input.stateDir, state);
+    await mergeAnnouncementProgress(input.stateDir, pending.sha, [], true);
     return { posted: 0 };
   }
   let subjects = input.commitSubjects;
@@ -127,33 +134,69 @@ export async function deliverPendingAnnouncement(input: {
   const gap = input.gapMs ?? 2000;
   const max = input.maxGroups ?? 30;
   const sleep = input.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
-  let posted = 0;
+  const postedIds: string[] = [];
   for (const id of pendingIds.slice(0, max)) {
     if (input.isStopped?.()) break;
-    if (posted > 0) await sleep(gap);
+    if (postedIds.length > 0) await sleep(gap);
     if (input.isStopped?.()) break;
     try {
       await input.send(id, text);
-      const prior = state.announcedGroups[pending.sha] ?? [];
-      state.announcedGroups[pending.sha] = [...prior, id];
-      posted += 1;
+      postedIds.push(id);
     } catch {
       // One group failing does not stop the others. The commit is not marked done.
     }
   }
-  const done = all.length === 0 || all.every((id) => (state.announcedGroups[pending.sha] ?? []).includes(id));
-  if (done) {
-    if (!state.announcedShas.includes(pending.sha)) state.announcedShas.push(pending.sha);
-    state.announcedShas = state.announcedShas.slice(-20);
-    delete state.pendingAnnounce;
+  const covered = new Set([...(state.announcedGroups[pending.sha] ?? []), ...postedIds]);
+  const done = !input.isStopped?.() && all.every((id) => covered.has(id));
+  await mergeAnnouncementProgress(input.stateDir, pending.sha, postedIds, done);
+  return { posted: postedIds.length, text };
+}
+
+/** Write announcement progress onto the latest state. Other fields stay as they are. */
+export async function mergeAnnouncementProgress(
+  stateDir: string,
+  sha: string,
+  postedIds: readonly string[],
+  done: boolean,
+): Promise<void> {
+  await withStateLock(stateDir, () => {
+    const latest = loadState(stateDir);
+    const prior = latest.announcedGroups[sha] ?? [];
+    latest.announcedGroups[sha] = [...new Set([...prior, ...postedIds])];
+    if (done) {
+      if (!latest.announcedShas.includes(sha)) latest.announcedShas.push(sha);
+      latest.announcedShas = latest.announcedShas.slice(-20);
+      if (latest.pendingAnnounce?.sha === sha) delete latest.pendingAnnounce;
+    }
+    saveState(stateDir, latest);
+  });
+}
+
+async function withStateLock(stateDir: string, change: () => void): Promise<void> {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    try {
+      const release = acquireLock(lockPathFor(stateDir));
+      try {
+        change();
+        return;
+      } finally {
+        release();
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ELOCKED") throw error;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
   }
-  saveState(input.stateDir, state);
-  return { posted, text };
+  throw new Error("Could not save announcement progress.");
 }
 
 function alreadyPosted(state: { announcedGroups: Record<string, string[]> }, sha: string, id: string): boolean {
   return (state.announcedGroups[sha] ?? []).includes(id);
 }
+
+/** How often a running bot looks for a release note saved after it started. */
+export const ANNOUNCE_POLL_MS = 15_000;
 
 export function startReleaseAnnouncements(input: {
   root: string;
@@ -166,28 +209,47 @@ export function startReleaseAnnouncements(input: {
   sendDirectMessage?: (userId: string, text: string) => Promise<void>;
   lookupUsername?: string;
   lookup?: (username: string) => Promise<{ id: string } | undefined>;
+  /** Test hook. Production uses {@link ANNOUNCE_POLL_MS}. */
+  pollMs?: number;
 }): { stop(): void } {
   let stopped = false;
+  let inFlight = false;
   const paths = loadUpdateConfig(process.env, input.root);
+  const stateDir = input.stateDir ?? paths.stateDir;
+  const timer = setInterval(() => {
+    void run().catch(() => undefined);
+  }, input.pollMs ?? ANNOUNCE_POLL_MS);
+  timer.unref?.();
   void run().catch(() => undefined);
   return {
     stop() {
       stopped = true;
+      clearInterval(timer);
     },
   };
 
   async function run(): Promise<void> {
+    if (stopped || inFlight) return;
+    inFlight = true;
+    try {
+      await pass();
+    } finally {
+      inFlight = false;
+    }
+  }
+
+  async function pass(): Promise<void> {
     const ownerId = await resolveOwnerId({
       configuredOwnerId: input.ownerId,
       lookupUsername: input.lookupUsername ?? process.env.XCOMBOT_OWNER_USERNAME,
       lookup: input.lookup,
     });
     if (input.sendDirectMessage && ownerId) {
-      await drainOwnerOutbox(path.join(paths.stateDir, "outbox"), (text) => input.sendDirectMessage!(ownerId, text));
+      await drainOwnerOutbox(path.join(stateDir, "outbox"), (text) => input.sendDirectMessage!(ownerId, text));
     }
     await deliverPendingAnnouncement({
       root: input.root,
-      stateDir: paths.stateDir,
+      stateDir,
       ownerId,
       configuredOwnerId: input.ownerId,
       globalAdminIds: input.globalAdminIds,
