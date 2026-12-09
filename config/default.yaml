@@ -39,7 +39,7 @@ help_short: |
   More questions: https://github.com/0xmatt11/x-combot
 
 help: |
-  Commands. / works like !. Your command deletes after 15 minutes; the reply stays. A muted member's new messages are deleted right away, even when they cannot be decrypted, and commands are not run. A mute with no duration lasts 6 hours. Older messages stay. Admin commands: !admin.
+  Commands. / works like !. Your command deletes after 15 minutes; the reply stays. A muted member's new messages are deleted right away, even when they cannot be decrypted, and commands are not run. A mute with no duration lasts 6 hours. Older messages stay. Admin commands: !admin. Owner updates (!version, !update, !rollback, !updates, !announce) are owner-only and listed by !admin.
 
   Fun
   !troll @user — add them to this chat's troll list. More than one can be on it. !troll all roasts anyone who talks here. !troll shows troll-all and who is enabled. !untroll @user removes them. !untroll all clears the list and troll-all (!untroll clear). A reply to the bot, @bot, or a !request answer is not roasted
@@ -92,7 +92,12 @@ admin_help: |
 
   Owner only
   !auth — exact !auth unlocks a new encrypted group
-  !status — owner only (BOT_OWNER_ID), same gate as !auth. ADMIN_IDS and per-group admins are ignored. Health: uptime, public_keys backoff and last success, Imagine (browser or api, and whether image and video generation are on)
+  !status — owner only (BOT_OWNER_ID), same gate as !auth. ADMIN_IDS and per-group admins are ignored. Health: uptime, public_keys backoff and last success, Imagine (browser or api, and whether image and video generation are on). Version is vX.Y.Z plus the short commit
+  !version — this deploy (vX.Y.Z and the short commit). Owner only
+  !update — queue an update from the tracked branch. Owner only
+  !rollback [version|commit] — queue a rollback, for example !rollback 1.1.0. Owner only
+  !updates pause|resume — hold or resume automatic updates. Owner only
+  !announce on|off|preview — group release notes. Preview shows the public text. Owner only
 
   Moderation
   !warn @user [reason] — add a warning

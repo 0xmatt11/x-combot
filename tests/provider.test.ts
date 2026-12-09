@@ -80,13 +80,13 @@ describe("resolveLlmConnection", () => {
   it("lets LLM_BASE_URL and LLM_MODEL override defaults", () => {
     const result = resolveLlmConnection({
       provider: "local",
-      llmBaseUrl: "http://192.168.1.20:11434/v1/",
+      llmBaseUrl: "http://192.0.2.10:11434/v1/",
       llmModel: "mistral",
       openaiBaseUrl: "http://ignored:1/v1",
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.connection.baseUrl).toBe("http://192.168.1.20:11434/v1");
+    expect(result.connection.baseUrl).toBe("http://192.0.2.10:11434/v1");
     expect(result.connection.model).toBe("mistral");
   });
 

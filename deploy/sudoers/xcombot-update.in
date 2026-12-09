@@ -1,0 +1,2 @@
+# Restart only this bot's service. No shell and no other units.
+@SERVICE_USER@ ALL=(root) NOPASSWD: /usr/local/sbin/xcombot-service-ctl stop, /usr/local/sbin/xcombot-service-ctl start, /usr/local/sbin/xcombot-service-ctl is-active

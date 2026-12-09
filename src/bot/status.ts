@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatPublicKeyFetchedAt } from "../chat/remote-key-cache.js";
 import { formatImagineToggleClock } from "./imagine-toggle.js";
+import { formatStatusVersion } from "../update/semver.js";
 
 /**
  * Last-known `GET /2/users/…/public_keys` cache. Filled from memory.
@@ -256,12 +257,8 @@ function togglesLine(snapshot: StatusSnapshot): string {
 }
 
 function versionLine(snapshot: StatusSnapshot): string | undefined {
-  const version = cleanDetail(snapshot.version);
-  const sha = cleanDetail(snapshot.sha);
-  if (version && sha) return `Version: ${version} ${sha}`;
-  if (version) return `Version: ${version}`;
-  if (sha) return `Version: ${sha}`;
-  return undefined;
+  // package.json `version` (currently 1.0.0), shown as v1.0.0 plus the short commit.
+  return formatStatusVersion(cleanDetail(snapshot.version), cleanDetail(snapshot.sha));
 }
 
 function imagineLine(snapshot: StatusSnapshot): string {

@@ -435,6 +435,22 @@ export class Store {
     return Boolean(row);
   }
 
+  /**
+   * Conversation ids this process has already stored.
+   * Callers drop 1:1 ids. This does not ask the network.
+   */
+  listKnownConversationIds(): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT conversation_id AS id FROM chat_authorizations
+         UNION SELECT conversation_id FROM last_messages
+         UNION SELECT conversation_id FROM conversation_settings
+         UNION SELECT conversation_id FROM chat_message_index`,
+      )
+      .all() as { id: string }[];
+    return rows.map((row) => row.id).filter((id) => id.trim().length > 0);
+  }
+
   /** Authorized encrypted groups, in id order. */
   listChatAuthorizations(): string[] {
     const rows = this.db

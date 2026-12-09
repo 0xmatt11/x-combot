@@ -1,0 +1,9 @@
+#!/bin/sh
+# Fixed verbs for one unit. The unit name is not taken from the caller.
+set -eu
+case "${1:-}" in
+  stop) exec /bin/systemctl stop x-combot.service ;;
+  start) exec /bin/systemctl start x-combot.service ;;
+  is-active) exec /bin/systemctl is-active x-combot.service ;;
+  *) exit 2 ;;
+esac

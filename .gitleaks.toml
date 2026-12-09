@@ -1,0 +1,37 @@
+# gitleaks config for 0xmatt11/x-combot (public repo). Extends the default ruleset.
+title = "x-combot secret guardrails"
+
+[extend]
+useDefault = true
+
+# --- Project-specific rules -------------------------------------------------
+[[rules]]
+id = "x-combot-env-secret-assignment"
+description = "Real-looking value assigned to a secret env var in .env-style files"
+regex = '''(?im)^[ \t]*(?:export[ \t]+)?(?:CLIENT_SECRET|ACCESS_TOKEN|REFRESH_TOKEN|OPENAI_API_KEY|XAI_API_KEY|LLM_API_KEY|OPENSEA_API_KEY|TELEGRAM_BOT_TOKEN|REQUEST_WEBHOOK_SECRET|ACTIVITY_WEBHOOK_SECRET|CHAT_PIN|JUICEBOX_PIN)[ \t]*=[ \t]*["']?([^\s"'#]{12,})'''
+keywords = ["secret", "token", "api_key", "pin"]
+[rules.allowlist]
+regexes = ['''(?i)^(your[_-]|<|\$\{|xxx|changeme|placeholder|example|dummy|test)''']
+
+[[rules]]
+id = "x-combot-telegram-bot-token"
+description = "Telegram bot token"
+regex = '''\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}\b'''
+keywords = ["aa"]
+
+[[rules]]
+id = "x-combot-age-private-key"
+description = "age private key"
+regex = '''AGE-SECRET-KEY-1[A-Z0-9]{58}'''
+keywords = ["age-secret-key"]
+
+[[rules]]
+id = "x-combot-xai-api-key"
+description = "xAI API key"
+regex = '''\bxai-[A-Za-z0-9]{40,}\b'''
+keywords = ["xai-"]
+
+# --- Path allowlist: synthetic SDK test vectors (near-zero 32-byte keys, e.g. 00..01) -----
+[[allowlists]]
+description = "Synthetic chat-xdk test vectors"
+paths = ['''tests/fixtures/sdk_vectors\.json$''']

@@ -95,7 +95,7 @@ describe("formatStatusReport", () => {
         "LLM: grok grok-4.6",
         "Imagine: api, video",
         "This chat: welcome on · troll @bob · linkroast off",
-        "Version: 1.2.3 abc1234",
+        "Version: v1.2.3 abc1234",
       ].join("\n"),
     );
     expect(text.split("\n")).toHaveLength(9);
@@ -315,7 +315,7 @@ describe("!status command", () => {
     expect(text).toContain("This chat: welcome on · troll @bob · linkroast on");
     expect(text).not.toContain("Media:");
     expect(text).not.toMatch(/chest \d|booty \d/);
-    expect(text).toContain("Version: 1.2.3 abc1234");
+    expect(text).toContain("Version: v1.2.3 abc1234");
     expect(text.split("\n").length).toBeLessThanOrEqual(15);
     expect(text).not.toMatch(/bearer|api[_-]?key|sk-|secret/i);
   });
