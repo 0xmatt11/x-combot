@@ -90,6 +90,7 @@ import { OpsAlerts } from "./ops/alerts.js";
 import { recoveryPathBeside, startOpsRuntime, statusPathBeside } from "./ops/runtime.js";
 import { Seasons } from "./ops/seasons.js";
 import { takeRecoveryMarker } from "./ops/watchdog.js";
+import { canAnnounceIn, startReleaseAnnouncements } from "./update/announce.js";
 
 installProcessGuards();
 
@@ -461,6 +462,26 @@ async function main(): Promise<void> {
     runCommand: (request) => engine.runQueuedCommand(request),
   });
   notificationPoller.start();
+  const releaseAnnouncements = startReleaseAnnouncements({
+    root: process.cwd(),
+    ownerId: env.botOwnerId,
+    globalAdminIds: env.adminIds,
+    groups: () =>
+      store
+        .listKnownConversationIds()
+        .filter((id) => canAnnounceIn(id, (chatId) => store.isChatAuthorized(chatId)))
+        .map((id) => ({
+          id,
+          adminIds: store.listConversationAdmins(id),
+        })),
+    sendMessage: async (conversationId, text) => {
+      await xClient.sendMessage(conversationId, text);
+    },
+    sendDirectMessage: async (userId, text) => {
+      await xClient.sendDirectMessage(userId, text);
+    },
+    lookup: (username) => xClient.getUserByUsername(username),
+  });
   log.info(
     `Ready notifications: drop JSON in ${readyNotifications.pending}. Sent files move to done/; failures move to failed/. A file with "run": true executes an allowlisted command such as !milady.`,
   );
@@ -652,6 +673,7 @@ async function main(): Promise<void> {
     poller.stop();
     chatPoller?.stop();
     notificationPoller.stop();
+    releaseAnnouncements.stop();
     activityRuntime?.stop();
     void activityRuntime?.webhook?.close();
     void closeImagineBrowser();

@@ -92,7 +92,12 @@ export type ParsedCommand =
   | { name: "status" }
   | { name: "auth" }
   | { name: "request"; idea?: string }
-  | { name: "audit"; count?: number };
+  | { name: "audit"; count?: number }
+  | { name: "version" }
+  | { name: "update" }
+  | { name: "rollback"; ref?: string }
+  | { name: "updates"; mode: "pause" | "resume" | "status" }
+  | { name: "announce"; mode: "on" | "off" | "preview" | "status" };
 
 export const LLM_COMMANDS = new Set(["ask", "summarize", "analyze"]);
 
@@ -209,6 +214,11 @@ const KNOWN_COMMAND_NAMES = new Set([
   "featurerequest",
   "audit",
   "auditlog",
+  "version",
+  "update",
+  "rollback",
+  "updates",
+  "announce",
 ]);
 
 /**
@@ -571,6 +581,23 @@ export function parseCommand(text: string | undefined | null): ParsedCommand | u
     case "auth":
       if (bang.prefix !== "!" || rest) return undefined;
       return { name: "auth" };
+    case "version":
+      return { name: "version" };
+    case "update":
+      return { name: "update" };
+    case "rollback":
+      return rest ? { name: "rollback", ref: rest.split(/\s+/)[0] } : { name: "rollback" };
+    case "updates": {
+      const mode = rest.split(/\s+/)[0]?.toLowerCase();
+      if (mode === "pause" || mode === "pin" || mode === "hold") return { name: "updates", mode: "pause" };
+      if (mode === "resume" || mode === "unpin") return { name: "updates", mode: "resume" };
+      return { name: "updates", mode: "status" };
+    }
+    case "announce": {
+      const mode = rest.split(/\s+/)[0]?.toLowerCase();
+      if (mode === "on" || mode === "off" || mode === "preview") return { name: "announce", mode };
+      return { name: "announce", mode: "status" };
+    }
     default:
       return undefined;
   }

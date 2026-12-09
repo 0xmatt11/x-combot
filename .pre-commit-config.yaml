@@ -1,0 +1,15 @@
+# pre-commit framework config: `pip install pre-commit && pre-commit install`
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+        args: ["--config", ".gitleaks.toml", "--redact", "--staged"]
+  - repo: local
+    hooks:
+      - id: block-sensitive-filenames
+        name: Block committing runtime/secret files
+        language: fail
+        entry: Refusing to commit a runtime/secret file (see .gitignore additions)
+        files: '(^|/)(\.env(\..*)?|tokens\.json|chat-keys.*\.json|chat-remote-keys\.json|chat-recent-messages\.json|reauth-needed|.*\.(sqlite3?|db|pem|key|p12|pfx|age|diff|patch)|id_(rsa|ed25519|ecdsa).*|backups?/.*|logs?/.*|data/.*|.*(chrome|chromium)[-_]?profile.*/.*)$'
+        exclude: '(^|/)\.env\.example$'

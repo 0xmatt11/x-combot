@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly encrypted bot-state backup
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+AccuracySec=15min
+Unit=x-combot-backup.service
+
+[Install]
+WantedBy=timers.target
