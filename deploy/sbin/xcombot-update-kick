@@ -1,0 +1,4 @@
+#!/bin/sh
+# Optional immediate start of the update oneshot. No arguments.
+set -eu
+exec /bin/systemctl start x-combot-update.service

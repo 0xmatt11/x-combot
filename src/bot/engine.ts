@@ -284,6 +284,7 @@ import {
   type UnknownBangCommand,
   type UserRef,
 } from "./parser.js";
+import { executeOwnerUpdateCommand } from "../update/chat.js";
 import {
   buildFeatureRequestMessages,
   buildFeatureRequestPayload,
@@ -476,6 +477,15 @@ export interface EngineDeps {
   imagineTogglePath?: string;
   /** Package version and short git sha. Defaults to a one-time local read. */
   buildVersion?: { version?: string; sha?: string };
+  /**
+   * Self-update commands. Absent uses the process working directory and
+   * `.xcombot-updater` beside it. Tests pass a temp directory.
+   */
+  update?: {
+    stateDir?: string;
+    repoRoot?: string;
+    kick?: () => Promise<void>;
+  };
   /**
    * How long a bang/slash command stays in chat before auto-delete.
    * The bot's reply is not deleted. Default is 15 minutes.
@@ -3374,6 +3384,28 @@ export class ModerationEngine {
         if (senderId !== this.config.ownerId) return;
         await this.reply(conversationId, this.statusReport(conversationId, settings, nowMs), actions);
         return;
+      case "version":
+      case "update":
+      case "rollback":
+      case "updates":
+      case "announce": {
+        if (senderId !== this.config.ownerId) return;
+        const outcome = await executeOwnerUpdateCommand({
+          command,
+          repoRoot: this.deps.update?.repoRoot ?? process.cwd(),
+          stateDir: this.deps.update?.stateDir,
+          kick: this.deps.update?.kick,
+        });
+        await this.reply(conversationId, outcome.reply, actions);
+        if (outcome.ownerDm) {
+          try {
+            await this.client.sendDirectMessage(senderId, outcome.ownerDm);
+          } catch (error) {
+            log.warn("Could not deliver the owner update note", error);
+          }
+        }
+        return;
+      }
       case "rules":
         await this.reply(conversationId, settings.rules.trim(), actions);
         return;

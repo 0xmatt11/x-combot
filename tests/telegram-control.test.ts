@@ -21,7 +21,9 @@ import { QuietHours, inQuietHours, untilTomorrow } from "../src/ops/control/quie
 import { OPERATOR_RESTART_EXIT_CODE, restartMode } from "../src/ops/control/restart.js";
 import { abortableDelay } from "../src/ops/control/start.js";
 import type { ControlHooks, Incoming, PanelResult } from "../src/ops/control/types.js";
-import { UPDATER_MISSING, queueRollbackRequest, queueUpdateRequest, setUpdaterPin } from "../src/ops/control/updater.js";
+import { updaterStateDir, UPDATER_MISSING, queueRollbackRequest, queueUpdateRequest, setUpdaterPin } from "../src/ops/control/updater.js";
+import { requestToTrigger, takeNextRequest } from "../src/update/requests.js";
+import { loadState } from "../src/update/state.js";
 import { dayKey, zonedParts } from "../src/ops/time.js";
 import { mkdirSync, readdirSync } from "node:fs";
 
@@ -340,10 +342,17 @@ describe("telegram control updater bridge", () => {
     expect(queueRollbackRequest(root, {}, "not a version").ok).toBe(false);
     expect(queueRollbackRequest(root, {}, "1.1.0").ok).toBe(true);
     expect(setUpdaterPin(root, {}, true)).toMatch(/paused/i);
-    const state = JSON.parse(readFileSync(path.join(root, ".xcombot-updater", "state.json"), "utf8")) as {
-      pin?: { reason?: string };
-    };
-    expect(state.pin?.reason).toMatch(/owner/i);
+    const stateDir = updaterStateDir(root, {});
+    expect(stateDir).toBeTruthy();
+    const update = takeNextRequest(stateDir ?? "");
+    expect(update?.action).toBe("update-now");
+    expect(update?.source).toBe("chat");
+    expect(requestToTrigger(update!).kind).toBe("update-now");
+    const rollback = takeNextRequest(stateDir ?? "");
+    expect(rollback?.action).toBe("rollback");
+    expect(rollback?.ref).toBe("1.1.0");
+    expect(requestToTrigger(rollback!).kind).toBe("rollback");
+    expect(loadState(stateDir ?? "").pin?.reason).toMatch(/owner/i);
   });
 });
 

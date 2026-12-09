@@ -11,3 +11,63 @@ chat-recent-messages.json
 coverage/
 .vitest/
 exports/
+# ---- secrets / runtime state (added after public-repo audit) ----
+# .env variants: ignore all, then re-allow the template
+.env.*
+!.env.example
+
+# databases (anywhere in the tree, not only data/)
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# token / key / identity files (anywhere)
+tokens.json
+*chat-keys*.json
+chat-remote-keys.json
+chat-recent-messages.json
+reauth-needed
+secrets.json
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+id_ecdsa*
+
+# logs
+logs/
+*.log
+*.log.*
+
+# backups (encrypted and plain)
+backups/
+backup/
+*.age
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+
+# browser profiles (signed-in sessions)
+*chrome*profile*/
+*chromium*profile*/
+*chrome-grok*/
+*user-data-dir*/
+.chrome/
+playwright/.auth/
+
+# local patch / diff files copied from the Pi
+*.diff
+*.patch
+local-patches*
+
+# scratch
+tmp/
+
+# Updater state stays out of git. The checkout is never cleaned with git clean.
+.xcombot-updater/

@@ -1,0 +1,11 @@
+[Unit]
+Description=Encrypt a copy of bot state
+
+[Service]
+Type=oneshot
+User=@SERVICE_USER@
+Group=@SERVICE_USER@
+WorkingDirectory=@INSTALL_ROOT@
+EnvironmentFile=-/etc/x-combot-backup.env
+ExecStart=@INSTALL_ROOT@/scripts/backup-state.sh
+TimeoutStartSec=30min

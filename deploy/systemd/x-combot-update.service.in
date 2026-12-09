@@ -1,0 +1,17 @@
+[Unit]
+Description=Update the bot from the public branch
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=@SERVICE_USER@
+Group=@SERVICE_USER@
+WorkingDirectory=@INSTALL_ROOT@
+Environment=XCOMBOT_UPDATE_ROOT=@INSTALL_ROOT@
+Environment=XCOMBOT_UPDATE_STATE_DIR=@STATE_DIR@
+Environment="XCOMBOT_UPDATE_SYSTEMCTL=/usr/bin/sudo -n /usr/local/sbin/xcombot-service-ctl"
+Environment=HOME=@INSTALL_ROOT@
+ExecStart=@NODE_BIN@ @TSX@ @INSTALL_ROOT@/scripts/xcombot-update.ts tick
+TimeoutStartSec=30min
+Nice=10

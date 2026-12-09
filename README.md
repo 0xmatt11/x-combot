@@ -40,13 +40,12 @@ The bot does delete messages. `!purge`, soft-mute, `!del`, and the 15-minute com
 
 Admin notify DMs (`!kick`, filter alerts) are classic 1:1 (`POST /2/dm_conversations/with/:id/messages`). That message may not appear inside the encrypted Chat inbox.
 
-## Clone this private repo
+## Clone this repo
 
-Node **20 or newer**. `gh` must be logged into an account that can read `0xmatt11/x-combot`.
+The repo is public. Node **20 or newer**. Pushing still needs a GitHub account that can write to it.
 
 ```bash
-gh auth login
-gh repo clone 0xmatt11/x-combot
+git clone https://github.com/0xmatt11/x-combot.git
 cd x-combot
 npm install
 cp .env.example .env
@@ -353,12 +352,20 @@ If X Chat rate-limits `!ask`, `@bot`, `!summarize`, or `!analyze`, the bot says 
 
 `!admin` is the admin list for the owner, `ADMIN_IDS`, and per-group admins. Anyone else gets the same deny as other mod commands. `/admin` is the same. `!admin add` and `!admin remove` still change the allowlist.
 
-Admins are `BOT_OWNER_ID`, anyone in `ADMIN_IDS`, and users added with `!admin add` for that group. `BOT_USER_ID` is not an admin by itself. `!help` does not list the commands below. Bare `!admin` shows a short list to an admin or the owner. Anyone else gets `That command is limited to configured admins.` This table is the full reference. `!auth` and `!status` are owner-only: only `BOT_OWNER_ID` can send them. Anyone else, including `ADMIN_IDS` and per-group admins, is ignored.
+Admins are `BOT_OWNER_ID`, anyone in `ADMIN_IDS`, and users added with `!admin add` for that group. `BOT_USER_ID` is not an admin by itself. `!help` does not list the commands below. Bare `!admin` shows a short list to an admin or the owner. Anyone else gets `That command is limited to configured admins.` This table is the full reference. `!auth`, `!status`, `!ops`, `!backup`, `!halloffame all`, `!version`, `!update`, `!rollback`, `!updates`, and `!announce` are owner-only: only `BOT_OWNER_ID` can send them. Anyone else, including `ADMIN_IDS` and per-group admins, is ignored.
 
 | Command | Behavior |
 | --- | --- |
 | `!auth` | Owner only (`BOT_OWNER_ID`). Exact `!auth` (any case, optional surrounding spaces) authorizes a new encrypted Chat group and confirms in chat. Anyone else is ignored, including `ADMIN_IDS`. Groups that already had a Chat watermark are already authorized. Classic group DMs do not need it. See [Authorizing a new encrypted group](#authorizing-a-new-encrypted-group) |
-| `!status` | Owner only (`BOT_OWNER_ID`), same gate as `!auth`. `ADMIN_IDS` and per-group admins are ignored and get no snapshot. Health snapshot for this process: uptime, Chat and Activity, public_keys backoff and last success, LLM, Imagine (`browser` or `api`, plus image and video on or off), and this chat's welcome flag, troll list, and linkroast switch. No secrets. See [Status](#status) |
+| `!status` | Owner only (`BOT_OWNER_ID`), same gate as `!auth`. `ADMIN_IDS` and per-group admins are ignored and get no snapshot. Health snapshot for this process: uptime, Chat and Activity, public_keys backoff and last success, LLM, Imagine (`browser` or `api`, plus image and video on or off), this chat's welcome flag, troll list, and linkroast switch, and the version as `vX.Y.Z` plus the short commit. The version string is `package.json` `version`. No secrets. See [Status](#status) |
+| `!version` | Owner only. The running version (`vX.Y.Z` and the short commit) and the public notes for it. Internal notes are sent to the owner, not the group |
+| `!update` | Owner only. Queues an update. The timer outside the bot process builds it, checks health, and restarts once |
+| `!rollback` / `!rollback 1.1.0` | Owner only. Queues a rollback to the previous saved build, or to a version or commit that is still saved. A rollback pauses automatic updates |
+| `!updates pause` / `!updates resume` | Owner only. Pause or resume automatic updates |
+| `!announce on` / `off` / `preview` | Owner only. Group release notes are on by default. Preview shows the public text and does not post it |
+| `!ops` | Owner only. Same summary as the console screen: uptime, stream, disk, and errors. No secrets |
+| `!backup` | Owner only. Runs the configured backup command and reports success or failure |
+| `!halloffame all` | Owner only. Past season winners in every group |
 | `!warn @user [reason]` | Count a warning. At the limit: soft-mute and notify admins |
 | `!warns @user` | Show the count |
 | `!unwarn @user` | Remove one warning |
@@ -1097,6 +1104,10 @@ Questions are also searched locally (keyword, `@sender`, and today / yesterday /
 
 SQLite also holds warns, notes, mutes, flood timestamps, processed event ids, watermarks, LLM and adult-image rate timestamps, XP, the per-conversation `!troll` list, the per-conversation `!troll all` flag and per-user troll-all cooldowns, the per-conversation `!linkroast` flag and per-user roast times, filed `!request` payloads (`feature_requests`), the moderation audit log (`moderation_audit`, shown by `!audit`), the Chat message index used to turn a sequence id into a sender, and the decrypted encrypted-group transcript (`chat_history_messages`, `chat_history_membership`, `chat_history_media`, `chat_media_backfill`). It does not store prompts or the last-8 image memory (that list lives in the process).
 
+## Production deployment
+
+The bot runs on a small host as a systemd service under its own account. A supervisor script restarts it after a crash, and a console on the attached monitor shows that log. The unit and the supervisor are in [docs/pi.md](docs/pi.md). Automatic updates, version numbers, nightly encrypted backups, log rotation, the host firewall, image generation staying off until enabled, and optional private alerts are in [docs/OPERATIONS.md](docs/OPERATIONS.md). The console, digests, and seasons are below.
+
 ## Operations
 
 The live process is `scripts/run-live.sh`. It writes `/tmp/x-combot.pid`, appends to `logs/bot.log`, and restarts the bot after a crash (5 seconds, then up to 60). Stop it with `kill "$(cat /tmp/x-combot.pid)"`. SIGTERM exits the supervisor after it stops the bot. It does not start another copy. A Raspberry Pi unit should use `Restart=on-failure` so systemd restarts the supervisor only when the supervisor itself fails. See [docs/pi.md](docs/pi.md).
@@ -1200,6 +1211,11 @@ scripts/boot-start.sh     # boot hook launcher
 scripts/ensure-deps.sh    # npm ci when tsx is missing or an installed version differs
 scripts/x-combot.service  # example systemd unit (placeholders; see docs/pi.md)
 scripts/install-box-boot-hook.sh
+scripts/xcombot-update.ts  # update/rollback CLI used by the timer, not by the bot process
+scripts/release.ts         # stamp CHANGELOG and tag vX.Y.Z (`npm run release -- minor|patch`)
+scripts/install-updater.sh # install the update and backup timers on the host
+scripts/backup-state.sh    # encrypted state archive
+src/update/                # update decisions, health checks, announcements
 ```
 
 Tests use `MockXClient` and `MockLlmClient`. Production uses `fetch` against `https://api.x.com`. Chat ciphertext in CI is the upstream chat-xdk fixture (`tests/fixtures/sdk_vectors.json`), not a live account.
@@ -1280,7 +1296,7 @@ A private menu on Telegram. It is off until `TELEGRAM_CONTROL_BOT_TOKEN` and `TE
 
 Restart exits `77`. The supervisor starts the process again. The host is not rebooted. When the updater's service helper is installed and the unit is active, restart stops and starts that unit instead of stacking a second process.
 
-Update, rollback, and release announcements write the updater's request files when `scripts/xcombot-update.ts` is present. Otherwise those buttons say the updater is not installed. Destructive actions (restart, update, rollback, kick, ban, broadcast, season reset, hard reset) ask for a confirm button that expires after one minute.
+Update and rollback queue the same request files as `!update` and `!rollback`. Pause, resume, and announcement on/off use the updater's state file. Destructive actions (restart, update, rollback, kick, ban, broadcast, season reset, hard reset) ask for a confirm button that expires after one minute.
 
 Setup, the menu, quiet hours, and the alert list are in [docs/telegram-control.md](docs/telegram-control.md). No chat command was added, so `!help` is unchanged.
 
@@ -1318,3 +1334,7 @@ npm run restore -- /path/to/decrypted-backup
 ```
 
 `scripts/restore.sh` refuses to run while `x-combot.service` is active or `tsx src/index.ts` is running. It copies `bot.sqlite`, `chat-keys.json`, `chat-remote-keys.json`, `tokens.json`, and `.env` into the install and sets mode `0600`. It does not decrypt and it does not print file contents.
+
+## Contributing
+
+Every pull request updates this README, the `!help` / `!admin` text in `config/default.yaml`, and the `## Unreleased` section of `CHANGELOG.md`. Public bullets are safe to post in a group. Internal bullets are not. The version bump and git tag happen when the change is released (`npm run release -- minor` or `patch`), not inside each feature PR. Do not commit secrets, tokens, or local state.

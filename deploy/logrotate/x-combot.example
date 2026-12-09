@@ -1,0 +1,10 @@
+# Rotate the bot and updater logs. copytruncate keeps the open file handle.
+<install-dir>/logs/*.log {
+  weekly
+  rotate 8
+  compress
+  delaycompress
+  missingok
+  notifempty
+  copytruncate
+}
