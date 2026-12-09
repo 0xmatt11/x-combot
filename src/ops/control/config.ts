@@ -18,7 +18,6 @@ export interface ControlConfig {
   noticePath: string;
   backupDir?: string;
   securityCommand?: string;
-  hermesUsername?: string;
   quietStart?: number;
   quietEnd?: number;
   root: string;
@@ -60,14 +59,6 @@ export function parseAllowedUserIds(raw: string | undefined, required: boolean):
   return [...new Set(parts)];
 }
 
-/** Public Telegram username. A bad value is ignored so a typo cannot point at the wrong bot. */
-export function parseHermesUsername(raw: string | undefined): string | undefined {
-  const name = raw?.trim().replace(/^@+/, "");
-  if (!name) return undefined;
-  if (!/^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(name)) return undefined;
-  return name;
-}
-
 export function parseGithubRepo(raw: string | undefined): string {
   const value = raw?.trim() || DEFAULT_REPO;
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value)) {
@@ -95,9 +86,6 @@ export function resolveControlConfig(env: NodeJS.ProcessEnv, hints: ControlHints
     ...(env.OPS_BACKUP_DIR?.trim() ? { backupDir: env.OPS_BACKUP_DIR.trim() } : {}),
     ...(env.OPS_SECURITY_STATUS_COMMAND?.trim()
       ? { securityCommand: env.OPS_SECURITY_STATUS_COMMAND.trim() }
-      : {}),
-    ...(parseHermesUsername(env.HERMES_TELEGRAM_USERNAME)
-      ? { hermesUsername: parseHermesUsername(env.HERMES_TELEGRAM_USERNAME) }
       : {}),
     ...(quiet ? { quietStart: quiet.start, quietEnd: quiet.end } : {}),
     root: hints.root,

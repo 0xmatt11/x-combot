@@ -86,7 +86,6 @@ function baseHooks(partial: Partial<ControlHooks> = {}): ControlHooks {
     clearQuiet: () => "quiet off",
     muteAlerts: () => "muted alerts",
     clearAlertMute: () => "unmuted",
-    hermes: () => ({ text: "hermes" }),
     updates: () => "Updater not installed\nRestart is still available.",
     pauseUpdates: () => "paused",
     resumeUpdates: () => "resumed",
@@ -112,6 +111,18 @@ function button(result: PanelResult, label: string): string {
 function tap(userId: string, data: string): Incoming {
   return { kind: "callback", userId, chatId: userId, data, messageId: 7 };
 }
+
+describe("telegram control menu", () => {
+  it("does not offer another bot, and keeps the other rows in pairs", async () => {
+    const callbacks = new CallbackStore(() => 1);
+    const panel = createControlPanel(baseHooks(), callbacks);
+    const home = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "/menu" });
+    const labels = (home.keyboard ?? []).map((row) => row.map((item) => item.text));
+    expect(labels.flat()).not.toContain("Ask Hermes");
+    expect(labels.at(-1)).toEqual(["Help"]);
+    for (const row of labels.slice(0, -1)) expect(row).toHaveLength(2);
+  });
+});
 
 describe("telegram control auth", () => {
   it("allows only a private chat from a numeric id", () => {

@@ -363,15 +363,6 @@ export function createControlHooks(ctx: ControlContext): ControlHooks {
       ctx.quiet.clearMute();
       return ctx.quiet.describe(now());
     },
-    hermes() {
-      const name = ctx.config.hermesUsername;
-      if (!name) {
-        return {
-          text: "Ask Hermes\nThis is a separate Telegram bot. Set HERMES_TELEGRAM_USERNAME to its public username. No name is built in.",
-        };
-      }
-      return { text: `Message @${name} in Telegram.`, url: `https://t.me/${name}` };
-    },
     updates() {
       const updater = readUpdater(ctx.config.root, ctx.env);
       if (!updater.installed) return "Updater not installed\nRestart is still available.";

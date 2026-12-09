@@ -1,6 +1,6 @@
 {
   "name": "x-combot",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "ComBot-style moderation for X group DMs and encrypted X Chat groups",
   "type": "module",
   "engines": {

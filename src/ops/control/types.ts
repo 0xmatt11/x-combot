@@ -68,7 +68,6 @@ export interface ControlHooks {
   clearQuiet(): string;
   muteAlerts(which: string): string;
   clearAlertMute(): string;
-  hermes(): { text: string; url?: string };
   updates(): string;
   pauseUpdates(): string;
   resumeUpdates(): string;

@@ -19,7 +19,7 @@ One process holds the control lock. A second poller stops instead of running bes
 
 ## Menu
 
-Status, pending updates and open pull requests, the `!request` queue, release notes, groups, broadcast, host status, backups, logs, image and video switches, quiet hours, updates, and a link to a separate bot when `HERMES_TELEGRAM_USERNAME` is set. Each screen has a Back button. Button payloads are random ids stored in the process. They are not the command text.
+Status, pending updates and open pull requests, the `!request` queue, release notes, groups, broadcast, host status, backups, logs, image and video switches, quiet hours, updates, and help. The rows stay in pairs, and Help is the last row. Each screen has a Back button. Button payloads are random ids stored in the process. They are not the command text. This menu does not link to any other bot.
 
 Restart, update, rollback, kick, ban, broadcast, season reset, and hard reset ask for a confirm button. It expires after 60 seconds and works once.
 

@@ -13,6 +13,20 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 
 ### Public
 
+### Internal
+
+## v1.1.1 - 2026-12-09
+
+### Internal
+
+- The update installer does not add a backup timer unless asked, and it leaves an existing backup timer alone.
+- The live supervisor only treats a real node or tsx process running this checkout as another copy.
+- The private menu no longer includes a button for a separate bot.
+
+## v1.1.0 - 2026-12-09
+
+### Public
+
 - The owner can operate the bot from a private menu. It stays off until a token and allowed user ids are set.
 - The bot can report its version, update from the public branch, and roll back to a saved build.
 - After a healthy update, groups where the owner is an admin get a short release note.
