@@ -3,11 +3,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatPublicKeyFetchedAt } from "../chat/remote-key-cache.js";
 import { formatImagineToggleClock } from "./imagine-toggle.js";
-import {
-  imaginePublicPoolFor,
-  imaginePublicUrlsFor,
-  type ImaginePublicUrls,
-} from "./imagine-public.js";
 
 /**
  * Last-known `GET /2/users/…/public_keys` cache. Filled from memory.
@@ -135,30 +130,13 @@ export interface StatusSnapshot {
   /** `off`, `all`, or a comma-separated list of `@handle` and `on` (no printable handle). */
   troll: string;
   linkroast: boolean;
-  media?: { chest: number; booty: number; videos: number };
   version?: string;
   sha?: string;
 }
 
-/** Counts already parsed into memory. Undefined when no bank is configured. */
-export function statusMediaCounts(
-  source: ImaginePublicUrls | undefined,
-): { chest: number; booty: number; videos: number } | undefined {
-  if (!source) return undefined;
-  const chest = imaginePublicUrlsFor(source, "boobs").length;
-  const booty = imaginePublicUrlsFor(source, "ass").length;
-  let videos = 0;
-  for (const command of ["boobs", "ass", "booty"] as const) {
-    for (const item of imaginePublicPoolFor(source, command)) {
-      if (item.kind === "video") videos += 1;
-    }
-  }
-  if (chest + booty + videos === 0) return undefined;
-  return { chest, booty, videos };
-}
-
 /**
  * Short chat reply. One field per line. Callers pass only in-process facts.
+ * Saved-bank sizes are not included.
  */
 export function formatStatusReport(snapshot: StatusSnapshot): string {
   const lines = [
@@ -171,11 +149,6 @@ export function formatStatusReport(snapshot: StatusSnapshot): string {
     imagineLine(snapshot),
     togglesLine(snapshot),
   ];
-  if (snapshot.media) {
-    lines.push(
-      `Media: chest ${snapshot.media.chest} · booty ${snapshot.media.booty} · video ${snapshot.media.videos}`,
-    );
-  }
   const version = versionLine(snapshot);
   if (version) lines.push(version);
   return lines.join("\n");

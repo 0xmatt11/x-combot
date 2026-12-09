@@ -4,8 +4,8 @@ import { containsBannedAgeTerm, containsGenitalTerm, redactSecrets } from "./adu
 import { CHAT_COPY_RULE } from "./user-copy.js";
 
 /**
- * xAI Grok Imagine. Used by `!imagine`. Adult commands (`!boobs`, `!ass`,
- * `!booty`) do not call this client; they use the saved imagine-public bank.
+ * xAI Grok Imagine. Used by `!imagine`. Adult commands (`!boobs` and `!ass`)
+ * do not call this client; they use the saved imagine-public bank.
  * Docs: https://docs.x.ai/developers/model-capabilities/images/generation
  * POST https://api.x.ai/v1/images/generations  Authorization: Bearer $XAI_API_KEY
  */
@@ -49,7 +49,7 @@ export const IMAGINE_ASPECT_RATIOS = [
 ] as const;
 
 export type ImagineAspectRatio = (typeof IMAGINE_ASPECT_RATIOS)[number];
-export type AdultImageCommand = "boobs" | "ass" | "booty";
+export type AdultImageCommand = "boobs" | "ass";
 export type AdultImageProviderName = "imagine" | "search";
 
 export interface ImagineImage {
@@ -249,7 +249,7 @@ export function resolveAdultImageProvider(input: {
 }
 
 /**
- * Fixed pin-up prompt. `!boobs`, `!ass`, and `!booty` do not send it.
+ * Fixed pin-up prompt. `!boobs` and `!ass` do not send it.
  * Those commands use the saved bank and do not call Imagine.
  * `random` picks a pose and a framing token. Caller text is never included.
  */

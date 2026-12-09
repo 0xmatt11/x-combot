@@ -7,7 +7,7 @@ import {
 import { imageContentHash } from "./recent-images.js";
 
 /**
- * Optional vision gate for `!boobs`, `!ass`, and `!booty`.
+ * Optional vision gate for `!boobs` and `!ass`.
  * Off unless `boobs.vision` / `BOOBS_VISION` is set. Text filtering still runs first.
  * The model is the configured OpenAI-compatible chat client (OpenAI, Grok/xAI, or local).
  */

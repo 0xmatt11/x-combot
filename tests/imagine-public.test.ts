@@ -111,10 +111,10 @@ describe("booty image bank", () => {
     expect(
       imaginePublicUrlsFor(
         { bootyUrls: [JPEG_B], bootyUrl: JPEG_B.replace(".jpg", ".jpeg") },
-        "booty",
+        "ass",
       ),
     ).toEqual([JPEG_B]);
-    expect(imaginePublicUrlsFor({ bootyUrl: JPEG }, "booty")).toEqual([JPEG]);
+    expect(imaginePublicUrlsFor({ bootyUrl: JPEG }, "ass")).toEqual([JPEG]);
     expect(
       imaginePublicUrlsFor({ chestUrl: JPEG, bootyUrls: [JPEG_B, JPEG_C] }, "boobs"),
     ).toEqual([JPEG]);
@@ -201,7 +201,6 @@ describe("imagine-public video banks", () => {
     };
     const boobs = imaginePublicPoolFor(source, "boobs");
     const ass = imaginePublicPoolFor(source, "ass");
-    const booty = imaginePublicPoolFor(source, "booty");
     expect(boobs).toEqual([
       { kind: "image", url: JPEG },
       { kind: "video", url: BOOBS_MP4 },
@@ -212,13 +211,8 @@ describe("imagine-public video banks", () => {
       { kind: "image", url: JPEG_B },
       { kind: "video", url: ASS_MP4 },
     ]);
-    expect(booty).toEqual([
-      { kind: "image", url: JPEG_C },
-      { kind: "image", url: JPEG_B },
-      { kind: "video", url: BOOTY_MP4 },
-    ]);
     expect(ass.map((item) => item.url)).not.toContain(BOOTY_MP4);
-    expect(booty.map((item) => item.url)).not.toContain(ASS_MP4);
+    expect(boobs.map((item) => item.url)).not.toContain(BOOTY_MP4);
     expect(boobs.map((item) => item.url)).not.toContain(JPEG_B);
 
     expect(pickImaginePublicMedia(boobs, () => 0)).toEqual({ kind: "image", url: JPEG });
@@ -314,7 +308,7 @@ describe("BOOBS_IMAGINE_APP", () => {
           bootyUrl: env.boobsImaginePublicBootyUrl,
           bootyUrls: env.boobsImaginePublicBootyUrls,
         },
-        "booty",
+        "ass",
       ),
     ).toEqual([JPEG_B, JPEG_C, JPEG]);
 
