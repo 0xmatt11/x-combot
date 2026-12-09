@@ -530,6 +530,12 @@ export interface EngineDeps {
    * Absent in tests. Downloads never run on the message path.
    */
   chatMediaBackup?: ChatMediaBackup;
+  /**
+   * Re-read older messages that have a media marker and no saved file.
+   * Default on. Does nothing when chat media backup is off.
+   * One events page per call. Never runs on the message path.
+   */
+  chatMediaBackfillEnabled?: boolean;
 }
 
 /**
@@ -664,6 +670,8 @@ export class ModerationEngine {
   private readonly outboundIds = new AsyncLocalStorage<string[]>();
   /** 429/402 on the Chat events list. Backfill will not run while this is open. */
   private readonly historyBackoff = new HistoryReadBackoff();
+  /** Older-attachment catch-up. Default on. The poller calls it after live reads. */
+  private readonly chatMediaBackfillEnabled: boolean;
 
   constructor(
     private readonly store: Store,
@@ -679,6 +687,7 @@ export class ModerationEngine {
       if (captured && id) captured.push(id);
     });
     this.chatHistory = createChatHistory(store.db, deps.chatHistory ?? {});
+    this.chatMediaBackfillEnabled = deps.chatMediaBackfillEnabled !== false;
     this.deps.chatMediaBackup?.attach(this.chatHistory);
     if (this.chatHistory.enabled && this.chatHistory.hasRetentionLimit()) {
       this.chatHistory.prune();
@@ -5677,11 +5686,11 @@ export class ModerationEngine {
    * Throws that error so the poller can arm the same backoff.
    * Never called from command handling.
    */
-  async backfillChatHistory(nowMs = Date.now()): Promise<void> {
-    if (!this.chatHistory.enabled) return;
-    if (this.historyBackoff.active(nowMs)) return;
+  async backfillChatHistory(nowMs = Date.now()): Promise<boolean> {
+    if (!this.chatHistory.enabled) return false;
+    if (this.historyBackoff.active(nowMs)) return false;
     const next = this.chatHistory.nextBackfill();
-    if (!next) return;
+    if (!next) return false;
     let page: { events: DmEvent[]; nextToken?: string };
     try {
       page = await this.client.listConversationDmEvents({
@@ -5701,7 +5710,7 @@ export class ModerationEngine {
       log.warn(
         `Chat history backfill failed conversation=${next.conversationId} pages=${next.pages} stored=${next.stored}`,
       );
-      return;
+      return true;
     }
     let added = 0;
     for (const event of page.events) {
@@ -5719,6 +5728,92 @@ export class ModerationEngine {
     log.info(
       `Chat history backfill conversation=${saved.conversationId} pages=${saved.pages} stored=${saved.stored} done=${saved.done}`,
     );
+    return true;
+  }
+
+  /**
+   * One events-list page for messages stored before attachment backup.
+   * The transcript walk does not run again once it is marked done, and the
+   * message row only keeps a short media marker, so the download hash has to
+   * be read from X. Returns true when a page was requested.
+   * Skips a chat whose transcript walk is not finished. Also skips while a
+   * 429/402 history backoff is active, and while a media download is paused.
+   * Message creates are queued for download. Edits and deletes are not applied,
+   * so an older edit cannot replace the stored transcript. A page that did not
+   * fully decrypt keeps the cursor and is tried again. A finished walk starts
+   * again when a new marker has no media row.
+   * Never called from command handling.
+   */
+  async backfillChatMedia(nowMs = Date.now()): Promise<boolean> {
+    if (!this.chatMediaBackfillEnabled || !this.chatHistory.enabled) return false;
+    const backup = this.deps.chatMediaBackup;
+    if (!backup?.enabled) return false;
+    if (this.historyBackoff.active(nowMs)) return false;
+    if ((backup.rateLimitRemainingMs?.() ?? 0) > 0) return false;
+    let next = this.chatHistory.nextMediaBackfill();
+    if (!next) {
+      const conversationId = this.chatHistory.nextUnresolvedMediaConversation();
+      if (!conversationId) return false;
+      this.chatHistory.reopenMediaBackfill(conversationId);
+      next = this.chatHistory.nextMediaBackfill();
+      if (!next) return false;
+    }
+    let page: { events: DmEvent[]; nextToken?: string; decryptIncomplete?: boolean };
+    try {
+      page = await this.client.listConversationDmEvents({
+        conversationId: next.conversationId,
+        maxResults: CHAT_HISTORY_BACKFILL_PAGE_SIZE,
+        ...(next.cursor ? { paginationToken: next.cursor } : {}),
+      });
+    } catch (error) {
+      if (isHistoryEndpointBackoff(error)) {
+        const wait = this.historyBackoff.note(error, nowMs);
+        log.warn(
+          `Chat media backfill paused conversation=${next.conversationId} pages=${next.pages} queued=${next.queued} no_hash=${next.noHash} unavailable=${next.unavailable} remaining=${this.chatHistory.remainingMediaMessages(next.conversationId)} done=false retry_after_ms=${wait}`,
+        );
+        throw error;
+      }
+      this.chatHistory.touchMediaBackfill(next.conversationId);
+      log.warn(
+        `Chat media backfill failed conversation=${next.conversationId} pages=${next.pages} queued=${next.queued} remaining=${this.chatHistory.remainingMediaMessages(next.conversationId)}`,
+      );
+      return true;
+    }
+    let queued = 0;
+    let noHash = 0;
+    for (const event of page.events) {
+      if (event.eventType !== "MessageCreate") continue;
+      const noted = this.queueChatMedia(event);
+      queued += noted.queued;
+      if (noted.noHash) noHash += 1;
+    }
+    if (page.decryptIncomplete) {
+      this.chatHistory.touchMediaBackfill(next.conversationId);
+      log.warn(
+        `Chat media backfill left a page undecrypted conversation=${next.conversationId} pages=${next.pages} queued=${queued} remaining=${this.chatHistory.remainingMediaMessages(next.conversationId)}`,
+      );
+      return true;
+    }
+    const finished = !page.nextToken;
+    const unavailable = finished ? this.chatHistory.markUnresolvedMediaUnavailable(next.conversationId) : 0;
+    const remaining = this.chatHistory.remainingMediaMessages(next.conversationId);
+    const saved = this.chatHistory.saveMediaBackfillPage({
+      conversationId: next.conversationId,
+      cursor: page.nextToken ?? null,
+      done: finished || remaining === 0,
+      queued,
+      noHash,
+      unavailable,
+    });
+    log.info(
+      `Chat media backfill conversation=${saved.conversationId} pages=${saved.pages} queued=${saved.queued} no_hash=${saved.noHash} unavailable=${saved.unavailable} remaining=${remaining} done=${saved.done}`,
+    );
+    return true;
+  }
+
+  /** Counts for the startup log. Does not call X. */
+  chatMediaBackfillStatus() {
+    return this.chatHistory.mediaBackfillStatus();
   }
 
   private recordChatHistory(event: DmEvent): void {
@@ -5734,24 +5829,42 @@ export class ModerationEngine {
    * Queue attachment downloads after the history row exists.
    * Returns immediately. A backup failure does not fail the message.
    */
-  private queueChatMedia(event: DmEvent): void {
+  private queueChatMedia(event: DmEvent): { queued: number; noHash: boolean } {
+    const none = { queued: 0, noHash: false };
     const backup = this.deps.chatMediaBackup;
-    if (!backup?.enabled || !this.chatHistory.enabled) return;
-    if (event.eventType !== "MessageCreate" || !event.mediaFiles?.length) return;
-    if (!event.conversationId || !event.id) return;
+    if (!backup?.enabled || !this.chatHistory.enabled) return none;
+    if (event.eventType !== "MessageCreate" || !event.conversationId || !event.id) return none;
+    if (!event.media && !event.mediaFiles?.length) return none;
     try {
       const keys = [event.id, event.sequenceId, ...(event.aliasIds ?? [])].filter(
         (key): key is string => Boolean(key && !key.startsWith("cipher:")),
       );
       const messageId = this.chatHistory.canonicalMessageId(event.conversationId, keys) ?? event.id;
+      const files = event.mediaFiles ?? [];
+      if (files.length === 0) {
+        const inserted = this.chatHistory.markMediaNoHash({
+          conversationId: event.conversationId,
+          messageId,
+          kind: event.media ?? "file",
+          messageTs: event.createdAt,
+        });
+        return { queued: 0, noHash: inserted };
+      }
+      let queued = 0;
+      for (const file of files) {
+        const state = this.chatHistory.mediaStatus(event.conversationId, messageId, file.index);
+        if (state === "none" || state === "no_hash" || state === "unavailable") queued += 1;
+      }
       backup.note({
         conversationId: event.conversationId,
         messageId,
         createdAt: event.createdAt,
-        files: event.mediaFiles,
+        files,
       });
+      return { queued, noHash: false };
     } catch {
       log.warn("Chat media backup could not queue a message");
+      return none;
     }
   }
 

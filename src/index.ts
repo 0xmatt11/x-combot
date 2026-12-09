@@ -378,6 +378,16 @@ async function main(): Promise<void> {
     log.info(
       `Chat media backup is on under ${mediaRoot} (mode 0600). ${cap} Downloads run after the message is stored and wait out X rate limits.`,
     );
+    if (env.chatMediaBackfillEnabled) {
+      const gap = engine.chatMediaBackfillStatus();
+      log.info(
+        `Chat media backfill is on. ${gap.remainingMessages} messages have media and no file yet. Files saved=${gap.saved} pending=${gap.pending} failed=${gap.failed} no_hash=${gap.noHash} unavailable=${gap.unavailable}. One events page per poll after history backfill is idle.`,
+      );
+    } else {
+      log.info(
+        "Chat media backfill is off (CHAT_MEDIA_BACKFILL_ENABLED=false). New attachments are still saved.",
+      );
+    }
   } else if (!env.chatMediaBackupEnabled) {
     log.info("Chat media backup is off (CHAT_MEDIA_BACKUP_ENABLED=false).");
   }
@@ -465,6 +475,8 @@ async function main(): Promise<void> {
               : env.chatWakeCommandMaxAgeMinutes * 60_000,
           wakeMaxGroups: env.chatWakeMaxGroups,
           historyBackfill: env.chatHistoryEnabled,
+          mediaBackfill:
+            env.chatHistoryEnabled && env.chatMediaBackupEnabled && env.chatMediaBackfillEnabled,
           pollConcurrency: loadChatPollConcurrency(),
           onPollTiming: (timing) => {
             streamLiveness.lastPollAt = timing.startedAt;

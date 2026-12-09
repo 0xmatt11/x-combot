@@ -53,7 +53,7 @@ export class RoutedXClient implements XClient {
     conversationId: string;
     maxResults?: number;
     paginationToken?: string;
-  }): Promise<{ events: DmEvent[]; nextToken?: string }> {
+  }): Promise<{ events: DmEvent[]; nextToken?: string; decryptIncomplete?: boolean }> {
     if (this.chat && isChatGroupId(params.conversationId)) {
       return this.chat.listHistory(params);
     }

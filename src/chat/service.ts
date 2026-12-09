@@ -649,13 +649,20 @@ export class ChatService {
     conversationId: string;
     maxResults?: number;
     paginationToken?: string;
-  }): Promise<{ events: DmEvent[]; nextToken?: string }> {
+  }): Promise<{ events: DmEvent[]; nextToken?: string; decryptIncomplete?: boolean }> {
     const page = await this.http.getConversationEvents(params.conversationId, {
       maxResults: params.maxResults,
       paginationToken: params.paginationToken,
     });
-    const events = await this.decryptPages(params.conversationId, [page]);
-    return { events, nextToken: page.meta?.next_token };
+    const batch = await this.decryptPageBatch(params.conversationId, [page]);
+    const decryptIncomplete = batch.raws.some(
+      (raw) => Boolean(raw.encoded_event && batch.errorsByBlob.has(raw.encoded_event)),
+    );
+    return {
+      events: batch.events,
+      nextToken: page.meta?.next_token,
+      ...(decryptIncomplete ? { decryptIncomplete: true } : {}),
+    };
   }
 
   async sendText(
