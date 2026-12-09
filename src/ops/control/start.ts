@@ -34,13 +34,14 @@ export function startTelegramControl(input: ControlStart): { stop(): void } {
   ensureControlSchema(input.context.store.db);
   const stopFlag = { stopped: false };
   const controller = new AbortController();
+  const keyBaseline = { count: -1 };
   const timer = input.sender.enabled
     ? setInterval(() => {
-        void monitorTick(monitorDeps(input)).catch(() => undefined);
+        void monitorTick(monitorDeps(input, keyBaseline)).catch(() => undefined);
       }, 30_000)
     : undefined;
   timer?.unref?.();
-  if (input.sender.enabled) void monitorTick(monitorDeps(input)).catch(() => undefined);
+  if (input.sender.enabled) void monitorTick(monitorDeps(input, keyBaseline)).catch(() => undefined);
 
   if (panelOn && input.config.token) {
     const client = new TelegramClient(input.config.token, input.fetchImpl);
@@ -177,7 +178,7 @@ function normalize(update: TelegramUpdate): (Incoming & { chatType: string; call
   };
 }
 
-function monitorDeps(input: ControlStart) {
+function monitorDeps(input: ControlStart, keyBaseline: { count: number }) {
   const ctx = input.context;
   return {
     now: () => ctx.now?.() ?? Date.now(),
@@ -187,6 +188,7 @@ function monitorDeps(input: ControlStart) {
     noEventMs: input.config.noEventMinutes * 60_000,
     lastEventAt: () => ctx.activity.lastEventAt(),
     keyFailures: () => ctx.keys()?.fetchesFailed,
+    keyBaseline,
     notice: () => readNotice(input.config),
     history: () => updateHistoryAlerts(input.config.root, ctx.env),
     report: () => morningText(ctx, ctx.now?.() ?? Date.now()),
@@ -210,16 +212,25 @@ function refusalStore(db: ControlContext["store"]["db"]): { has(id: string): boo
   };
 }
 
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
+/** Wait, and drop the abort listener when the timer finishes so a long outage does not pile them up. */
+export function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener("abort", onAbort);
   });
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return abortableDelay(ms, signal);
 }

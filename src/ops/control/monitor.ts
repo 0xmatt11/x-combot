@@ -13,6 +13,8 @@ export interface MonitorDeps {
   noEventMs: number;
   lastEventAt(): number | undefined;
   keyFailures(): number | undefined;
+  /** Process-local. A restart starts at -1 so the first failure in the new process still alerts. */
+  keyBaseline: { count: number };
   notice(): string;
   history(): { fingerprint: string; text: string; severity: AlertSeverity }[];
   report(): string;
@@ -44,10 +46,9 @@ async function events(deps: MonitorDeps): Promise<void> {
 async function keys(deps: MonitorDeps): Promise<void> {
   const failed = deps.keyFailures();
   if (failed === undefined || failed <= 0) return;
-  const previous = controlSetting(deps.db, "keys_failed");
-  if (previous === String(failed)) return;
+  if (deps.keyBaseline.count === failed) return;
   const handled = await emit(deps, "public-keys", "public_keys fetches are failing.", "critical");
-  if (handled) putControlSetting(deps.db, "keys_failed", String(failed));
+  if (handled) deps.keyBaseline.count = failed;
 }
 
 async function notice(deps: MonitorDeps): Promise<void> {

@@ -32,8 +32,11 @@ import {
   formatControlStatus,
   formatKeysLine,
   imagineStatusLine,
+  LOG_SEARCH_BYTES,
+  LOG_TAIL_BYTES,
   logSearch,
   logTail,
+  readLogWindow,
   parseConsoleMode,
   publicUnreleasedNotes,
   readOpsNotice,
@@ -308,10 +311,10 @@ export function createControlHooks(ctx: ControlContext): ControlHooks {
       return backupChatLine(result);
     },
     logs() {
-      return logTail(readLog(ctx.config.logPath), 50);
+      return logTail(readLogWindow(ctx.config.logPath, LOG_TAIL_BYTES), 50);
     },
     searchLogs(keyword) {
-      return logSearch(readLog(ctx.config.logPath), keyword, 20);
+      return logSearch(readLogWindow(ctx.config.logPath, LOG_SEARCH_BYTES), keyword, 20);
     },
     imagine() {
       const state = readImagineToggle(ctx.config.imagineTogglePath, now());
@@ -524,14 +527,6 @@ function currentMode(ctx: ControlContext): "dashboard" | "log" {
     // The mode file is optional.
   }
   return parseConsoleMode(ctx.env.X_COMBOT_TTY_MODE) ?? "dashboard";
-}
-
-function readLog(file: string): string {
-  try {
-    return fs.readFileSync(file, "utf8");
-  } catch {
-    return "";
-  }
 }
 
 function safeGroup(id: string): string | undefined {

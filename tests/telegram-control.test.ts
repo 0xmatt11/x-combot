@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { getEventListeners } from "node:events";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,13 +11,15 @@ import { TelegramClient } from "../src/ops/control/api.js";
 import { REFUSAL_TEXT, gateIncoming } from "../src/ops/control/auth.js";
 import { CallbackStore } from "../src/ops/control/callbacks.js";
 import { parseAllowedUserIds, resolveControlConfig, type ControlHints } from "../src/ops/control/config.js";
-import { listRequestQueue, setRequestStatus } from "../src/ops/control/data.js";
+import { listRequestQueue, newcomerCountSince, recentJoins, setRequestStatus } from "../src/ops/control/data.js";
 import { createControlHooks, type ControlContext } from "../src/ops/control/hooks.js";
-import { imagineStatusLine, logTail, publicUnreleasedNotes, safeGithubUrl } from "../src/ops/control/info.js";
+import { imagineStatusLine, logTail, publicUnreleasedNotes, readLogWindow, safeGithubUrl } from "../src/ops/control/info.js";
+import { monitorTick } from "../src/ops/control/monitor.js";
 import { createControlPanel } from "../src/ops/control/panel.js";
 import { AlertGate, formatAudit, outboundText, severityForOpsText } from "../src/ops/control/policy.js";
 import { QuietHours, inQuietHours, untilTomorrow } from "../src/ops/control/quiet.js";
 import { OPERATOR_RESTART_EXIT_CODE, restartMode } from "../src/ops/control/restart.js";
+import { abortableDelay } from "../src/ops/control/start.js";
 import type { ControlHooks, Incoming, PanelResult } from "../src/ops/control/types.js";
 import { UPDATER_MISSING, queueRollbackRequest, queueUpdateRequest, setUpdaterPin } from "../src/ops/control/updater.js";
 import { dayKey, zonedParts } from "../src/ops/time.js";
@@ -436,6 +439,98 @@ describe("telegram control requests", () => {
     store.close();
   });
 });
+
+describe("telegram control review fixes", () => {
+  it("includes members added to an existing group", () => {
+    const store = new Store(":memory:");
+    store.db
+      .prepare(
+        `INSERT INTO chat_history_membership
+           (conversation_id, event_id, kind, subject_id, subject_label, ts_ms)
+         VALUES ('999', 'e1', 'add', '77', 'ada', 5)`,
+      )
+      .run();
+    expect(newcomerCountSince(store.db, 0)).toBe(1);
+    expect(recentJoins(store.db, "999").join(" ")).toMatch(/@ada/);
+    store.close();
+  });
+
+  it("drops a text prompt when Cancel is pressed", async () => {
+    const edits: string[] = [];
+    const callbacks = new CallbackStore(() => 1_700_000_000_000);
+    const panel = createControlPanel(
+      baseHooks({
+        setReleaseText: (text) => {
+          edits.push(text);
+          return "saved";
+        },
+      }),
+      callbacks,
+    );
+    const home = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "/menu" });
+    const notes = await panel.handle(tap("5", button(home, "Release notes")));
+    const waiting = await panel.handle(tap("5", button(notes, "Edit")));
+    expect(waiting.text).toMatch(/replacement/);
+    await panel.handle(tap("5", button(waiting, "Cancel")));
+    await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "not the announcement" });
+    expect(edits).toEqual([]);
+  });
+
+  it("reads only the end of a long log", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "x-combot-log-"));
+    roots.push(root);
+    const file = path.join(root, "bot.log");
+    writeFileSync(file, `HEAD-ONLY-LINE\n${"m".repeat(1000)}\nTAIL-ONLY-LINE\n`);
+    const window = readLogWindow(file, 80);
+    expect(window).toContain("TAIL-ONLY-LINE");
+    expect(window).not.toContain("HEAD-ONLY-LINE");
+    expect(logTail(window, 50)).toContain("TAIL-ONLY-LINE");
+  });
+
+  it("removes the abort listener when a retry delay finishes", async () => {
+    const controller = new AbortController();
+    await abortableDelay(5, controller.signal);
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+  });
+
+  it("alerts on the first public_keys failure of a new process", async () => {
+    const baseline = { count: -1 };
+    const first = await keyTick(1, baseline);
+    const again = await keyTick(1, baseline);
+    const restarted = await keyTick(1, { count: -1 });
+    expect(first).toBe(1);
+    expect(again).toBe(0);
+    expect(restarted).toBe(1);
+  });
+});
+
+async function keyTick(failed: number, baseline: { count: number }): Promise<number> {
+  const db = new Database(":memory:");
+  const quiet = new QuietHours(db, "UTC", 8);
+  const gate = new AlertGate(quiet, 60_000, () => Date.UTC(2026, 0, 2, 12));
+  const sent: string[] = [];
+  await monitorTick({
+    now: () => Date.UTC(2026, 0, 2, 12),
+    timeZone: "UTC",
+    morningHour: 3,
+    morningEnabled: false,
+    noEventMs: 60_000,
+    lastEventAt: () => Date.UTC(2026, 0, 2, 12),
+    keyFailures: () => failed,
+    keyBaseline: baseline,
+    notice: () => "",
+    history: () => [],
+    report: () => "",
+    gate,
+    send: async (text) => {
+      sent.push(text);
+      return true;
+    },
+    db,
+  });
+  db.close();
+  return sent.length;
+}
 
 function context(store: Store, sent: string[]): ControlContext {
   const root = mkdtempSync(path.join(tmpdir(), "x-combot-hook-"));

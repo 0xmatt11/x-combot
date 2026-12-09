@@ -194,6 +194,33 @@ export async function readSecurityStatus(options: {
   return outboundText(output.trim() || "(no output)");
 }
 
+/** Last bytes of a log. A read that starts mid-file drops the partial first line. */
+export function readLogWindow(file: string, maxBytes: number): string {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    return "";
+  }
+  if (!stat.isFile() || stat.size <= 0) return "";
+  const length = Math.min(stat.size, Math.max(1, maxBytes));
+  const start = stat.size - length;
+  const fd = fs.openSync(file, "r");
+  try {
+    const buffer = Buffer.alloc(length);
+    const read = fs.readSync(fd, buffer, 0, length, start);
+    const text = buffer.subarray(0, read).toString("utf8");
+    if (start === 0) return text;
+    const newline = text.indexOf("\n");
+    return newline >= 0 ? text.slice(newline + 1) : "";
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export const LOG_TAIL_BYTES = 256_000;
+export const LOG_SEARCH_BYTES = 2_000_000;
+
 export function logTail(raw: string, count = 50): string {
   const lines = raw.split(/\r?\n/).filter((line) => line.trim().length > 0);
   const slice = lines.slice(-count).map((line) => outboundText(line));

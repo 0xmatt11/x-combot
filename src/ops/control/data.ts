@@ -131,14 +131,17 @@ export function messageCountSince(db: Database, sinceMs: number): number {
   }
 }
 
+/** Kinds written for someone entering a group, including `add` from an existing group's member change. */
+export const NEWCOMER_KINDS = ["join", "joined", "added", "add", "member_added"] as const;
+
 export function newcomerCountSince(db: Database, sinceMs: number): number {
   try {
     const row = db
       .prepare(
         `SELECT COUNT(*) AS n FROM chat_history_membership
-         WHERE ts_ms >= ? AND kind IN ('join', 'joined', 'added', 'member_added')`,
+         WHERE ts_ms >= ? AND kind IN (${kindPlaceholders()})`,
       )
-      .get(sinceMs) as { n: number } | undefined;
+      .get(sinceMs, ...NEWCOMER_KINDS) as { n: number } | undefined;
     return row?.n ?? 0;
   } catch {
     return 0;
@@ -175,11 +178,11 @@ export function recentJoins(db: Database, conversationId: string): string[] {
     const rows = db
       .prepare(
         `SELECT subject_label, subject_id FROM chat_history_membership
-         WHERE conversation_id = ? AND kind IN ('join', 'joined', 'added', 'member_added')
+         WHERE conversation_id = ? AND kind IN (${kindPlaceholders()})
          ORDER BY COALESCE(ts_ms, 0) DESC
          LIMIT 10`,
       )
-      .all(conversationId) as { subject_label: string | null; subject_id: string | null }[];
+      .all(conversationId, ...NEWCOMER_KINDS) as { subject_label: string | null; subject_id: string | null }[];
     if (rows.length === 0) return [];
     return rows.map((row) => memberLabel(row.subject_label, row.subject_id ?? ""));
   } catch {
@@ -195,6 +198,10 @@ export function canPostToGroup(id: string, authorized: (id: string) => boolean):
   if (!isGroupConversation(id)) return false;
   if (isChatGroupId(id)) return authorized(id);
   return true;
+}
+
+function kindPlaceholders(): string {
+  return NEWCOMER_KINDS.map(() => "?").join(", ");
 }
 
 function memberLabel(label: string | null, id: string): string {

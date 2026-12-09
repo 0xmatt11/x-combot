@@ -50,7 +50,10 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
       waiting.delete(input.userId);
       return show(input, await render("home", {}));
     }
-    if (command === "help") return show(input, { text: HELP, rows: [back()] });
+    if (command === "help") {
+      waiting.delete(input.userId);
+      return show(input, { text: HELP, rows: [back()] });
+    }
     const pending = waiting.get(input.userId);
     if (pending && hooks.now() >= pending.expiresAt) waiting.delete(input.userId);
     const live = waiting.get(input.userId);
@@ -95,6 +98,8 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
     }
     const read = callbacks.read(data, input.userId);
     if (!read.ok) return { answer: callbackAnswer(read.reason) };
+    // A tap, including Cancel, leaves the text prompt. The next message is not its input.
+    waiting.delete(input.userId);
     if (read.op === "nav") return show(input, await render(read.args.screen ?? "home", read.args));
     if (read.op === "prompt") return confirm(input, read.args.name ?? "", read.args);
     if (read.op === "wait") return beginWait(input, read.args);
