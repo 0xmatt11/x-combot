@@ -89,6 +89,28 @@ export interface BackfillRow {
   stored: number;
 }
 
+/** One conversation's attachment catch-up. Separate from the transcript walk. */
+export interface MediaBackfillRow {
+  conversationId: string;
+  cursor: string | null;
+  done: boolean;
+  pages: number;
+  queued: number;
+  noHash: number;
+  unavailable: number;
+}
+
+/** File rows plus messages that still have a marker and no row. */
+export interface MediaBackfillCounts {
+  mediaMessages: number;
+  remainingMessages: number;
+  saved: number;
+  pending: number;
+  failed: number;
+  noHash: number;
+  unavailable: number;
+}
+
 interface ObserveCounts {
   messages: number;
   membership: number;
@@ -216,6 +238,17 @@ export function ensureChatHistorySchema(db: Database.Database): { fts: boolean }
 
     CREATE INDEX IF NOT EXISTS idx_chat_history_media_message
       ON chat_history_media (conversation_id, message_id);
+
+    CREATE TABLE IF NOT EXISTS chat_media_backfill (
+      conversation_id TEXT PRIMARY KEY,
+      cursor TEXT,
+      done INTEGER NOT NULL DEFAULT 0,
+      pages INTEGER NOT NULL DEFAULT 0,
+      queued INTEGER NOT NULL DEFAULT 0,
+      no_hash INTEGER NOT NULL DEFAULT 0,
+      unavailable INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
   `);
   ensureColumn(db, "chat_history_messages", "raw_sequence_id", "TEXT");
   ensureColumn(db, "chat_history_media", "filename", "TEXT");
@@ -606,6 +639,269 @@ export class ChatHistory {
   }
 
   /**
+   * Start an attachment catch-up for one chat.
+   * A row that already exists is left as it is, including a finished walk.
+   */
+  ensureMediaBackfill(conversationId: string, nowIso = new Date().toISOString()): void {
+    if (!this.enabled || !conversationId) return;
+    ensureChatHistorySchema(this.db);
+    this.db
+      .prepare(
+        `INSERT INTO chat_media_backfill (
+           conversation_id, cursor, done, pages, queued, no_hash, unavailable, updated_at
+         ) VALUES (?, NULL, 0, 0, 0, 0, 0, ?)
+         ON CONFLICT(conversation_id) DO NOTHING`,
+      )
+      .run(conversationId, nowIso);
+  }
+
+  mediaBackfillOf(conversationId: string): MediaBackfillRow | undefined {
+    if (!this.enabled || !mediaBackfillTable(this.db)) return undefined;
+    const row = this.db
+      .prepare(
+        `SELECT conversation_id, cursor, done, pages, queued, no_hash, unavailable
+         FROM chat_media_backfill WHERE conversation_id = ?`,
+      )
+      .get(conversationId) as MediaBackfillSql | undefined;
+    return row ? mediaBackfillFrom(row) : undefined;
+  }
+
+  /**
+   * One unfinished attachment catch-up whose transcript walk is already done.
+   * Oldest update first, so chats take turns.
+   */
+  nextMediaBackfill(): MediaBackfillRow | undefined {
+    if (!this.enabled || !mediaBackfillTable(this.db)) return undefined;
+    const row = this.db
+      .prepare(
+        `SELECT b.conversation_id, b.cursor, b.done, b.pages, b.queued, b.no_hash, b.unavailable
+         FROM chat_media_backfill b
+         WHERE b.done = 0
+           AND NOT EXISTS (
+             SELECT 1 FROM chat_history_backfill h
+             WHERE h.conversation_id = b.conversation_id AND h.done = 0
+           )
+         ORDER BY b.updated_at ASC, b.conversation_id ASC
+         LIMIT 1`,
+      )
+      .get() as MediaBackfillSql | undefined;
+    return row ? mediaBackfillFrom(row) : undefined;
+  }
+
+  /**
+   * A chat that still has a media marker and no media row, whose transcript
+   * walk is finished, and that has not started an attachment catch-up.
+   */
+  nextUnresolvedMediaConversation(): string | undefined {
+    if (!this.enabled || !mediaTable(this.db) || !mediaBackfillTable(this.db)) return undefined;
+    const row = this.db
+      .prepare(
+        `SELECT m.conversation_id AS conversation_id
+         FROM chat_history_messages m
+         WHERE m.media IS NOT NULL AND length(trim(m.media)) > 0
+           AND NOT EXISTS (
+             SELECT 1 FROM chat_history_media f
+             WHERE f.conversation_id = m.conversation_id AND f.message_id = m.message_id
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM chat_media_backfill b
+             WHERE b.conversation_id = m.conversation_id
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM chat_history_backfill h
+             WHERE h.conversation_id = m.conversation_id AND h.done = 0
+           )
+         GROUP BY m.conversation_id
+         ORDER BY m.conversation_id ASC
+         LIMIT 1`,
+      )
+      .get() as { conversation_id: string } | undefined;
+    return row?.conversation_id;
+  }
+
+  saveMediaBackfillPage(input: {
+    conversationId: string;
+    cursor: string | null;
+    done: boolean;
+    queued: number;
+    noHash: number;
+    unavailable: number;
+    nowIso?: string;
+  }): MediaBackfillRow {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE chat_media_backfill
+         SET cursor = ?, done = ?, pages = pages + 1,
+             queued = queued + ?, no_hash = no_hash + ?, unavailable = unavailable + ?,
+             updated_at = ?
+         WHERE conversation_id = ?`,
+      )
+      .run(
+        input.cursor,
+        input.done ? 1 : 0,
+        input.queued,
+        input.noHash,
+        input.unavailable,
+        nowIso,
+        input.conversationId,
+      );
+    return this.mediaBackfillOf(input.conversationId)!;
+  }
+
+  touchMediaBackfill(conversationId: string, nowIso = new Date().toISOString()): void {
+    if (!this.enabled || !mediaBackfillTable(this.db)) return;
+    this.db
+      .prepare("UPDATE chat_media_backfill SET updated_at = ? WHERE conversation_id = ?")
+      .run(nowIso, conversationId);
+  }
+
+  /**
+   * Record that this decrypted message has a media marker and no download hash.
+   * A saved, pending, or failed row is left as it is. Returns true when inserted.
+   */
+  markMediaNoHash(input: {
+    conversationId: string;
+    messageId: string;
+    kind: string;
+    messageTs?: string;
+  }): boolean {
+    if (!this.enabled) return false;
+    ensureChatHistorySchema(this.db);
+    const conversationId = input.conversationId.trim();
+    const messageId = input.messageId.trim();
+    if (!conversationId || !messageId) return false;
+    const info = this.db
+      .prepare(
+        `INSERT INTO chat_history_media (
+           conversation_id, message_id, ordinal, media_hash_key, kind, path, bytes,
+           filename, key_version, declared_bytes, message_ts, status, created_at
+         )
+         SELECT ?, ?, 1, NULL, ?, '', NULL, NULL, NULL, NULL, ?, 'no_hash', ?
+         WHERE NOT EXISTS (
+           SELECT 1 FROM chat_history_media
+           WHERE conversation_id = ? AND message_id = ?
+         )`,
+      )
+      .run(
+        conversationId,
+        messageId,
+        mediaKindFromMarker(input.kind),
+        input.messageTs ?? null,
+        new Date().toISOString(),
+        conversationId,
+        messageId,
+      );
+    return info.changes > 0;
+  }
+
+  /**
+   * Drop `no_hash` / `unavailable` placeholders so a later hash can be saved.
+   * Saved, pending, and failed rows stay.
+   */
+  clearPlaceholderMedia(conversationId: string, messageId: string): void {
+    if (!this.enabled || !mediaTable(this.db)) return;
+    this.db
+      .prepare(
+        `DELETE FROM chat_history_media
+         WHERE conversation_id = ? AND message_id = ? AND status IN ('no_hash', 'unavailable')`,
+      )
+      .run(conversationId, messageId);
+  }
+
+  /**
+   * Messages still on the marker with no media row after the events list ended.
+   * They are not fetched again.
+   */
+  markUnresolvedMediaUnavailable(conversationId: string): number {
+    if (!this.enabled || !conversationId) return 0;
+    ensureChatHistorySchema(this.db);
+    const info = this.db
+      .prepare(
+        `INSERT INTO chat_history_media (
+           conversation_id, message_id, ordinal, media_hash_key, kind, path, bytes,
+           filename, key_version, declared_bytes, message_ts, status, created_at
+         )
+         SELECT conversation_id, message_id, 1, NULL,
+           CASE
+             WHEN media IN ('image', 'gif', 'video', 'audio', 'file') THEN media
+             ELSE 'file'
+           END,
+           '', NULL, NULL, NULL, NULL, ts, 'unavailable', ?
+         FROM chat_history_messages
+         WHERE conversation_id = ?
+           AND media IS NOT NULL AND length(trim(media)) > 0
+           AND NOT EXISTS (
+             SELECT 1 FROM chat_history_media f
+             WHERE f.conversation_id = chat_history_messages.conversation_id
+               AND f.message_id = chat_history_messages.message_id
+           )`,
+      )
+      .run(new Date().toISOString(), conversationId);
+    return info.changes;
+  }
+
+  remainingMediaMessages(conversationId?: string): number {
+    if (!this.enabled || !mediaTable(this.db)) return 0;
+    if (conversationId) {
+      const row = this.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM chat_history_messages m
+           WHERE m.conversation_id = ?
+             AND m.media IS NOT NULL AND length(trim(m.media)) > 0
+             AND NOT EXISTS (
+               SELECT 1 FROM chat_history_media f
+               WHERE f.conversation_id = m.conversation_id AND f.message_id = m.message_id
+             )`,
+        )
+        .get(conversationId) as { n: number };
+      return row.n;
+    }
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM chat_history_messages m
+         WHERE m.media IS NOT NULL AND length(trim(m.media)) > 0
+           AND NOT EXISTS (
+             SELECT 1 FROM chat_history_media f
+             WHERE f.conversation_id = m.conversation_id AND f.message_id = m.message_id
+           )`,
+      )
+      .get() as { n: number };
+    return row.n;
+  }
+
+  mediaBackfillStatus(): MediaBackfillCounts {
+    const empty: MediaBackfillCounts = {
+      mediaMessages: 0,
+      remainingMessages: 0,
+      saved: 0,
+      pending: 0,
+      failed: 0,
+      noHash: 0,
+      unavailable: 0,
+    };
+    if (!this.enabled || !mediaTable(this.db)) return empty;
+    const messages = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM chat_history_messages
+         WHERE media IS NOT NULL AND length(trim(media)) > 0`,
+      )
+      .get() as { n: number };
+    const byStatus = this.db
+      .prepare(`SELECT status, COUNT(*) AS n FROM chat_history_media GROUP BY status`)
+      .all() as { status: string; n: number }[];
+    const counts = { ...empty, mediaMessages: messages.n, remainingMessages: this.remainingMediaMessages() };
+    for (const row of byStatus) {
+      if (row.status === "saved") counts.saved = row.n;
+      else if (row.status === "pending") counts.pending = row.n;
+      else if (row.status === "failed") counts.failed = row.n;
+      else if (row.status === "no_hash") counts.noHash = row.n;
+      else if (row.status === "unavailable") counts.unavailable = row.n;
+    }
+    return counts;
+  }
+
+  /**
    * Drop media rows whose message was just pruned, and delete those files.
    * A path outside a `chat-media` directory is left on disk.
    */
@@ -725,7 +1021,7 @@ export class ChatHistory {
     conversationId: string,
     messageId: string,
     ordinal: number,
-  ): "saved" | "pending" | "failed" | "none" {
+  ): "saved" | "pending" | "failed" | "no_hash" | "unavailable" | "none" {
     if (!this.enabled || !mediaTable(this.db)) return "none";
     const row = this.db
       .prepare(
@@ -735,6 +1031,8 @@ export class ChatHistory {
       .get(conversationId, messageId, ordinal) as { path?: string | null; status?: string | null } | undefined;
     if (!row) return "none";
     if (row.status === "failed") return "failed";
+    if (row.status === "no_hash") return "no_hash";
+    if (row.status === "unavailable") return "unavailable";
     if (row.path && row.path.trim()) return "saved";
     return "pending";
   }
@@ -1502,6 +1800,42 @@ function mediaTable(db: Database.Database): boolean {
     .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_history_media'")
     .get();
   return Boolean(row);
+}
+
+function mediaBackfillTable(db: Database.Database): boolean {
+  const row = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_media_backfill'")
+    .get();
+  return Boolean(row);
+}
+
+interface MediaBackfillSql {
+  conversation_id: string;
+  cursor: string | null;
+  done: number;
+  pages: number;
+  queued: number;
+  no_hash: number;
+  unavailable: number;
+}
+
+function mediaBackfillFrom(row: MediaBackfillSql): MediaBackfillRow {
+  return {
+    conversationId: row.conversation_id,
+    cursor: row.cursor,
+    done: row.done === 1,
+    pages: row.pages,
+    queued: row.queued,
+    noHash: row.no_hash,
+    unavailable: row.unavailable,
+  };
+}
+
+function mediaKindFromMarker(value: string): string {
+  if (value === "gif" || value === "video" || value === "audio" || value === "file" || value === "image") {
+    return value;
+  }
+  return "file";
 }
 
 function ftsPresent(db: Database.Database): boolean {

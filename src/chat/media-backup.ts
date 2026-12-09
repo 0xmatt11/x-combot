@@ -116,6 +116,11 @@ export interface ChatMediaBackup {
   saveLocal(media: LocalChatMedia): void;
   /** Resolves when the queue is empty. Tests use this. */
   drain(): Promise<void>;
+  /**
+   * Milliseconds until a 429/402 pause ends. `0` when downloads are not paused.
+   * The events catch-up waits this out and does not start another page.
+   */
+  rateLimitRemainingMs(): number;
 }
 
 export function defaultChatMediaRoot(databasePath: string): string {
@@ -530,6 +535,11 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
         const conversationId = input.conversationId.trim();
         const messageId = input.messageId.trim();
         if (!conversationId || !messageId) return;
+        const resolvedId = messageIdFor(conversationId, messageId);
+        if (input.files.some((file) => file.mediaHashKey.trim() && file.index >= 1)) {
+          history?.clearPlaceholderMedia(conversationId, resolvedId);
+          if (resolvedId !== messageId) history?.clearPlaceholderMedia(conversationId, messageId);
+        }
         for (const file of input.files) {
           if (!file.mediaHashKey.trim() || file.index < 1) continue;
           const resolved = messageIdFor(conversationId, messageId);
@@ -613,6 +623,10 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
         idleWaiters.push(resolve);
         kick();
       });
+    },
+    rateLimitRemainingMs() {
+      const hold = Math.max(0, options.rateLimitHoldMs?.() ?? 0);
+      return Math.max(0, pausedUntil - now(), hold);
     },
   };
 }

@@ -927,6 +927,7 @@ describe("CHAT_HISTORY env", () => {
       "CHAT_HISTORY_INCLUDE_DELETED",
       "CHAT_MEDIA_BACKUP_ENABLED",
       "CHAT_MEDIA_BACKUP_MAX_BYTES",
+      "CHAT_MEDIA_BACKFILL_ENABLED",
     ] as const;
     const previous = new Map(names.map((name) => [name, process.env[name]]));
     try {
@@ -938,6 +939,7 @@ describe("CHAT_HISTORY env", () => {
       expect(env.chatHistoryMaxDays).toBe(0);
       expect(env.chatMediaBackupEnabled).toBe(true);
       expect(env.chatMediaBackupMaxBytes).toBeUndefined();
+      expect(env.chatMediaBackfillEnabled).toBe(true);
 
       process.env.CHAT_HISTORY_MAX_MESSAGES = "0";
       process.env.CHAT_HISTORY_MAX_DAYS = "0";
@@ -957,9 +959,14 @@ describe("CHAT_HISTORY env", () => {
 
       process.env.CHAT_MEDIA_BACKUP_ENABLED = "false";
       process.env.CHAT_MEDIA_BACKUP_MAX_BYTES = "1048576";
+      process.env.CHAT_MEDIA_BACKFILL_ENABLED = "false";
       const media = loadEnv(true);
       expect(media.chatMediaBackupEnabled).toBe(false);
       expect(media.chatMediaBackupMaxBytes).toBe(1_048_576);
+      expect(media.chatMediaBackfillEnabled).toBe(false);
+      process.env.CHAT_MEDIA_BACKFILL_ENABLED = "maybe";
+      expect(() => loadEnv(true)).toThrow(/CHAT_MEDIA_BACKFILL_ENABLED/);
+      delete process.env.CHAT_MEDIA_BACKFILL_ENABLED;
       process.env.CHAT_MEDIA_BACKUP_MAX_BYTES = "0";
       expect(() => loadEnv(true)).toThrow(/CHAT_MEDIA_BACKUP_MAX_BYTES/);
       delete process.env.CHAT_MEDIA_BACKUP_MAX_BYTES;

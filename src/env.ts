@@ -386,6 +386,11 @@ export interface Env {
    * Larger files are skipped.
    */
   chatMediaBackupMaxBytes?: number;
+  /**
+   * Re-read older messages that have a media marker and no saved file.
+   * Default on. Does nothing when chat history or media backup is off.
+   */
+  chatMediaBackfillEnabled: boolean;
   /** Juicebox PIN. Used only when no local key file exists. Never commit this. */
   chatPin?: string;
   chatPollIntervalMs?: number;
@@ -573,6 +578,7 @@ export function loadEnv(requireOwner = true): Env {
     chatHistoryIncludeDeleted: optionalBool("CHAT_HISTORY_INCLUDE_DELETED") ?? true,
     chatMediaBackupEnabled: optionalBool("CHAT_MEDIA_BACKUP_ENABLED") ?? true,
     chatMediaBackupMaxBytes: optionalPositiveInt("CHAT_MEDIA_BACKUP_MAX_BYTES"),
+    chatMediaBackfillEnabled: optionalBool("CHAT_MEDIA_BACKFILL_ENABLED") ?? true,
     chatPin: optional("CHAT_PIN"),
     chatPollIntervalMs: chatPollRaw ? Number(chatPollRaw) : undefined,
     dmPoll: optionalBool("DM_POLL"),

@@ -116,6 +116,12 @@ export interface ChatPollerOptions {
    */
   historyBackfill?: boolean;
   /**
+   * After the transcript walk is idle, fetch one older events page and save
+   * attachments that were stored before media backup. Off in tests.
+   * Production turns it on with CHAT_MEDIA_BACKFILL_ENABLED.
+   */
+  mediaBackfill?: boolean;
+  /**
    * History reads in flight during one normal tick. Wake catch-up stays serial
    * (it is one group by default). Unset is {@link DEFAULT_CHAT_POLL_CONCURRENCY}.
    */
@@ -180,6 +186,7 @@ export class ChatPoller {
   /** Latest Activity arrival or pulled event time, in epoch ms. Not persisted. */
   private readonly lastActiveAt = new Map<string, number>();
   private readonly historyBackfill: boolean;
+  private readonly mediaBackfill: boolean;
   private readonly pollConcurrency: number;
   private readonly onPollTiming?: ChatPollerOptions["onPollTiming"];
   private readonly onChatActivity?: (atMs: number) => void;
@@ -213,6 +220,7 @@ export class ChatPoller {
     this.wakeMaxGroups = options.wakeMaxGroups ?? DEFAULT_CHAT_WAKE_MAX_GROUPS;
     this.clock = options.now ?? (() => Date.now());
     this.historyBackfill = options.historyBackfill === true;
+    this.mediaBackfill = options.mediaBackfill === true;
     const concurrency = options.pollConcurrency ?? DEFAULT_CHAT_POLL_CONCURRENCY;
     this.pollConcurrency = Math.min(
       MAX_CHAT_POLL_CONCURRENCY,
@@ -340,7 +348,12 @@ export class ChatPoller {
       // read has succeeded, and a kick already queued for this tick goes first.
       const deferForWake = this.wakeQueued && !wake;
       if (this.historyBackfill && !deferForWake && !this.backoffActive()) {
-        await this.engine.backfillChatHistory(this.clock());
+        const walkedHistory = await this.engine.backfillChatHistory(this.clock());
+        if (!walkedHistory && this.mediaBackfill) {
+          await this.engine.backfillChatMedia(this.clock());
+        }
+      } else if (this.mediaBackfill && !deferForWake && !this.backoffActive()) {
+        await this.engine.backfillChatMedia(this.clock());
       }
       if (result.sawNew || result.seeded) {
         this.idleMs = this.intervalMs;
