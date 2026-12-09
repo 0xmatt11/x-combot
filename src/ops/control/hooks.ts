@@ -48,6 +48,7 @@ import { formatAudit, type AlertSeverity } from "./policy.js";
 import type { QuietHours } from "./quiet.js";
 import { requestProcessRestart } from "./restart.js";
 import { controlSetting, deleteControlSetting, putControlSetting } from "./schema.js";
+import type { StreamSignal } from "./stream-alert.js";
 import { textHash, queueRollbackRequest, queueUpdateRequest, readUpdater, setUpdaterAnnounce, setUpdaterPin, UPDATER_MISSING } from "./updater.js";
 import type { ControlHooks } from "./types.js";
 
@@ -59,6 +60,7 @@ export interface ControlContext {
   activity: OpsActivity;
   startedAtMs: number;
   streamLabel(): string;
+  streamHealth(): StreamSignal;
   tokenExpiresAt(): number | undefined;
   reauthNeeded(): boolean;
   keys():

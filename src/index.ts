@@ -95,6 +95,7 @@ import { QuietHours } from "./ops/control/quiet.js";
 import { AlertGate, wrapAlertSender } from "./ops/control/policy.js";
 import { createFanoutSender } from "./ops/control/sender.js";
 import { startTelegramControl } from "./ops/control/start.js";
+import { signalFromRuntime } from "./ops/control/stream-alert.js";
 import { reauthMarkerPath } from "./x/token-file.js";
 import { canAnnounceIn, startReleaseAnnouncements } from "./update/announce.js";
 
@@ -784,6 +785,7 @@ async function main(): Promise<void> {
       activity: opsActivity,
       startedAtMs: health.startedAtMs,
       streamLabel: () => opsStream,
+      streamHealth: () => signalFromRuntime(opsStream, streamLiveness.lastByteAt),
       tokenExpiresAt: () => client.tokenExpiresAtMs(),
       reauthNeeded: () => fs.existsSync(reauthMarkerPath(env.tokenPath)),
       keys: () => chatService?.publicKeyHealth(),

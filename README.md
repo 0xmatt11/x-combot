@@ -1298,7 +1298,7 @@ Restart exits `77`. The supervisor starts the process again. The host is not reb
 
 Update and rollback queue the same request files as `!update` and `!rollback`. Pause, resume, and announcement on/off use the updater's state file. Destructive actions (restart, update, rollback, kick, ban, broadcast, season reset, hard reset) ask for a confirm button that expires after one minute.
 
-Setup, the menu, quiet hours, and the alert list are in [docs/telegram-control.md](docs/telegram-control.md). The menu does not link to another bot. No chat command was added, so `!help` is unchanged.
+Setup, the menu, quiet hours, and the alert list are in [docs/telegram-control.md](docs/telegram-control.md). A quiet chat does not alert while the live connection is up. The connection alert is one message per outage. The menu does not link to another bot. No chat command was added, so `!help` is unchanged.
 
 ### Pi console
 

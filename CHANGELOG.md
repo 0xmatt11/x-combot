@@ -22,6 +22,7 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 - The update installer does not add a backup timer unless asked, and it leaves an existing backup timer alone.
 - The live supervisor only treats a real node or tsx process running this checkout as another copy.
 - The private menu no longer includes a button for a separate bot.
+- A quiet chat no longer raises the operator alert. That alert is one message when the live connection is down, then one when it recovers. `OPS_ALERT_NO_EVENT_MINUTES=0` turns it off.
 
 ## v1.1.0 - 2026-12-09
 

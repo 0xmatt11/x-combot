@@ -4,6 +4,7 @@ import { textHash } from "./updater.js";
 import { controlSetting, putControlSetting } from "./schema.js";
 import type { AlertGate, AlertSeverity } from "./policy.js";
 import { outboundText } from "./policy.js";
+import { planStreamAlert, type StreamAlertMemory, type StreamSignal } from "./stream-alert.js";
 
 export interface MonitorDeps {
   now(): number;
@@ -12,6 +13,10 @@ export interface MonitorDeps {
   morningEnabled: boolean;
   noEventMs: number;
   lastEventAt(): number | undefined;
+  /** Absent when this process cannot see the activity stream. */
+  stream?(): StreamSignal | undefined;
+  /** Kept across ticks so one outage sends one alert. */
+  streamAlert?: StreamAlertMemory;
   keyFailures(): number | undefined;
   /** Process-local. A restart starts at -1 so the first failure in the new process still alerts. */
   keyBaseline: { count: number };
@@ -33,14 +38,31 @@ export async function monitorTick(deps: MonitorDeps): Promise<void> {
 }
 
 async function events(deps: MonitorDeps): Promise<void> {
-  const last = deps.lastEventAt();
-  if (last === undefined) return;
-  const age = deps.now() - last;
-  if (age < deps.noEventMs) {
-    deps.gate.clear("no-events");
+  const memory = deps.streamAlert ?? { alerted: false };
+  const planned = planStreamAlert({
+    now: deps.now(),
+    thresholdMs: deps.noEventMs,
+    signal: deps.stream?.(),
+    lastEventAt: deps.lastEventAt(),
+    hold: deps.gate.blocks("normal"),
+    memory,
+  });
+  if (!planned.text) {
+    assignStreamAlert(memory, planned.memory);
     return;
   }
-  await emit(deps, "no-events", `No events for ${Math.round(age / 60_000)} minutes.`, "normal");
+  const ok = await deps.send(outboundText(planned.text));
+  if (!ok) {
+    assignStreamAlert(memory, { alerted: memory.alerted, unhealthySince: planned.memory.unhealthySince });
+    return;
+  }
+  assignStreamAlert(memory, planned.memory);
+}
+
+function assignStreamAlert(target: StreamAlertMemory, next: StreamAlertMemory): void {
+  target.alerted = next.alerted;
+  if (next.unhealthySince === undefined) delete target.unhealthySince;
+  else target.unhealthySince = next.unhealthySince;
 }
 
 async function keys(deps: MonitorDeps): Promise<void> {

@@ -79,7 +79,7 @@ export function resolveControlConfig(env: NodeJS.ProcessEnv, hints: ControlHints
     timezone: hints.timezone,
     morningHour: hour(env.OPS_MORNING_REPORT_HOUR, 8),
     morningEnabled: envFlag(env.OPS_MORNING_REPORT_ENABLED, true),
-    noEventMinutes: whole(env.OPS_ALERT_NO_EVENT_MINUTES, 20, 1, 1440),
+    noEventMinutes: noEventMinutes(env.OPS_ALERT_NO_EVENT_MINUTES),
     dedupeMs: hints.dedupeMs,
     githubRepo: parseGithubRepo(env.OPS_GITHUB_REPOSITORY),
     noticePath: env.OPS_NOTICE_PATH?.trim() || hints.noticePath,
@@ -107,6 +107,18 @@ export function controlPaths(databasePath: string, root = process.cwd()): {
     lockPath: path.join(dir, "telegram-control.lock"),
     consoleModePath: path.join(dir, "console-mode"),
   };
+}
+
+/** `0` disables the stream-outage alert. Quiet chat is not this timer. */
+export function noEventMinutes(raw: string | undefined): number {
+  const text = raw?.trim();
+  if (!text) return 180;
+  if (!/^\d+$/.test(text)) {
+    throw new Error("OPS_ALERT_NO_EVENT_MINUTES must be a whole number from 0 to 1440");
+  }
+  const parsed = Number(text);
+  if (parsed > 1440) throw new Error("OPS_ALERT_NO_EVENT_MINUTES must be a whole number from 0 to 1440");
+  return parsed;
 }
 
 function hour(raw: string | undefined, fallback: number): number {

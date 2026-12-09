@@ -7,6 +7,7 @@ import type { ControlConfig } from "./config.js";
 import { createControlHooks, morningText, readNotice, updateHistoryAlerts, type ControlContext } from "./hooks.js";
 import { acquirePidLock } from "./lock.js";
 import { monitorTick } from "./monitor.js";
+import type { StreamAlertMemory } from "./stream-alert.js";
 import type { AlertGate } from "./policy.js";
 import { createControlPanel } from "./panel.js";
 import type { QuietHours } from "./quiet.js";
@@ -35,13 +36,14 @@ export function startTelegramControl(input: ControlStart): { stop(): void } {
   const stopFlag = { stopped: false };
   const controller = new AbortController();
   const keyBaseline = { count: -1 };
+  const streamAlert: StreamAlertMemory = { alerted: false };
   const timer = input.sender.enabled
     ? setInterval(() => {
-        void monitorTick(monitorDeps(input, keyBaseline)).catch(() => undefined);
+        void monitorTick(monitorDeps(input, keyBaseline, streamAlert)).catch(() => undefined);
       }, 30_000)
     : undefined;
   timer?.unref?.();
-  if (input.sender.enabled) void monitorTick(monitorDeps(input, keyBaseline)).catch(() => undefined);
+  if (input.sender.enabled) void monitorTick(monitorDeps(input, keyBaseline, streamAlert)).catch(() => undefined);
 
   if (panelOn && input.config.token) {
     const client = new TelegramClient(input.config.token, input.fetchImpl);
@@ -178,7 +180,7 @@ function normalize(update: TelegramUpdate): (Incoming & { chatType: string; call
   };
 }
 
-function monitorDeps(input: ControlStart, keyBaseline: { count: number }) {
+function monitorDeps(input: ControlStart, keyBaseline: { count: number }, streamAlert: StreamAlertMemory) {
   const ctx = input.context;
   return {
     now: () => ctx.now?.() ?? Date.now(),
@@ -187,6 +189,8 @@ function monitorDeps(input: ControlStart, keyBaseline: { count: number }) {
     morningEnabled: input.config.morningEnabled,
     noEventMs: input.config.noEventMinutes * 60_000,
     lastEventAt: () => ctx.activity.lastEventAt(),
+    stream: () => ctx.streamHealth(),
+    streamAlert,
     keyFailures: () => ctx.keys()?.fetchesFailed,
     keyBaseline,
     notice: () => readNotice(input.config),
