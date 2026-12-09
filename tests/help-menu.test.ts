@@ -17,6 +17,7 @@ const SHORT_HELP = [
   "!ask — ask the bot",
   "!rules — group rules",
   "!summarize — recap this chat",
+  "Newer encryption — messages that failed to decrypt now show up",
   "!imagine — make an image",
   "!video — short video",
   "!voice — speak a line",

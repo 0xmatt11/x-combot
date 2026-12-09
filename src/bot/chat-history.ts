@@ -255,6 +255,7 @@ export function ensureChatHistorySchema(db: Database.Database): { fts: boolean }
   ensureColumn(db, "chat_history_media", "key_version", "TEXT");
   ensureColumn(db, "chat_history_media", "declared_bytes", "INTEGER");
   ensureColumn(db, "chat_history_media", "message_ts", "TEXT");
+  ensureColumn(db, "chat_history_media", "encoded_event", "TEXT");
   // Rows written before this column existed are finished files.
   ensureColumn(db, "chat_history_media", "status", "TEXT NOT NULL DEFAULT 'saved'");
   const fts = ensureFts(db);
@@ -1069,12 +1070,15 @@ export class ChatHistory {
     keyVersion?: string;
     declaredBytes?: number;
     messageTs?: string;
+    encodedEvent?: string;
   }[] {
-    if (!this.enabled || !mediaTable(this.db)) return [];
+    if (!this.enabled) return [];
+    ensureChatHistorySchema(this.db);
+    if (!mediaTable(this.db)) return [];
     const rows = this.db
       .prepare(
         `SELECT conversation_id, message_id, ordinal, media_hash_key, kind, filename,
-                key_version, declared_bytes, message_ts
+                key_version, declared_bytes, message_ts, encoded_event
          FROM chat_history_media
          WHERE status = 'pending' AND media_hash_key IS NOT NULL AND length(media_hash_key) > 0
          ORDER BY id ASC`,
@@ -1089,6 +1093,7 @@ export class ChatHistory {
       key_version: string | null;
       declared_bytes: number | null;
       message_ts: string | null;
+      encoded_event: string | null;
     }[];
     return rows.map((row) => ({
       conversationId: row.conversation_id,
@@ -1100,6 +1105,7 @@ export class ChatHistory {
       ...(row.key_version ? { keyVersion: row.key_version } : {}),
       ...(typeof row.declared_bytes === "number" ? { declaredBytes: row.declared_bytes } : {}),
       ...(row.message_ts ? { messageTs: row.message_ts } : {}),
+      ...(row.encoded_event?.trim() ? { encodedEvent: row.encoded_event } : {}),
     }));
   }
 
@@ -1117,17 +1123,19 @@ export class ChatHistory {
     keyVersion?: string;
     declaredBytes?: number;
     messageTs?: string;
+    encodedEvent?: string;
   }): void {
     if (!this.enabled) return;
     ensureChatHistorySchema(this.db);
     const hash = input.mediaHashKey.trim();
     if (!input.conversationId || !input.messageId || !hash || input.ordinal < 1) return;
+    const encoded = input.encodedEvent?.trim();
     this.db
       .prepare(
         `INSERT INTO chat_history_media (
            conversation_id, message_id, ordinal, media_hash_key, kind, path, bytes,
-           filename, key_version, declared_bytes, message_ts, status, created_at
-         ) VALUES (?, ?, ?, ?, ?, '', NULL, ?, ?, ?, ?, 'pending', ?)
+           filename, key_version, declared_bytes, message_ts, encoded_event, status, created_at
+         ) VALUES (?, ?, ?, ?, ?, '', NULL, ?, ?, ?, ?, ?, 'pending', ?)
          ON CONFLICT(conversation_id, message_id, ordinal) DO NOTHING`,
       )
       .run(
@@ -1140,6 +1148,7 @@ export class ChatHistory {
         input.keyVersion?.trim() || null,
         input.declaredBytes ?? null,
         input.messageTs ?? null,
+        encoded && encoded.length <= 65_536 ? encoded : null,
         new Date().toISOString(),
       );
   }

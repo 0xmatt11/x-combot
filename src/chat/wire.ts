@@ -142,16 +142,17 @@ export interface GeneratedRegistration {
   generateVersion?: boolean;
 }
 
-/** Snake-case body for `POST /2/users/{id}/public_keys`. */
+/**
+ * Snake-case body for `POST /2/users/{id}/public_keys`.
+ * A payload with no version asks X to assign `public_key_version`
+ * (`generate_version: true`). 0.8.1's `generateKeypairs` returns no version.
+ */
 export function publicKeyRegistrationBody(reg: GeneratedRegistration): {
   public_key: Record<string, string | undefined>;
-  version: string;
+  version?: string;
   generate_version: boolean;
 } {
   const version = reg.version === undefined || reg.version === null ? "" : String(reg.version);
-  if (!version) {
-    throw new Error("generateKeypairs did not return a public key version.");
-  }
   return {
     public_key: {
       public_key: reg.publicKey.publicKey,
@@ -160,8 +161,8 @@ export function publicKeyRegistrationBody(reg: GeneratedRegistration): {
       signing_public_key_signature: reg.publicKey.signingPublicKeySignature,
       registration_method: reg.publicKey.registrationMethod,
     },
-    version,
-    generate_version: Boolean(reg.generateVersion),
+    ...(version ? { version } : {}),
+    generate_version: version ? Boolean(reg.generateVersion) : true,
   };
 }
 

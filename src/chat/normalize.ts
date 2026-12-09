@@ -111,7 +111,7 @@ export function chatEventToDm(
     const text = typeof decrypted.content?.text === "string" ? decrypted.content.text : undefined;
     const linkSignals = chatLinkSignals(decrypted);
     const collected = collectInboundMedia(decrypted);
-    const mediaFiles = collected.files;
+    const mediaFiles = stampEncodedEvent(collected.files, raw.encoded_event);
     const media = mediaMarkerFrom(collected.kinds);
     // Media is usually contentType "text" plus an attachment. Some payloads
     // use "media" / "unknown". A photo with no caption is still a message.
@@ -164,7 +164,8 @@ export function chatEventToDm(
     }
     // chat-xdk GroupChange `membersRemoved` (Thrift GroupMemberRemoveChange).
     // Voluntary leave and an admin remove/kick share this one variant.
-    // WASM 0.5 nests the payload as `change.change_type` / `change.member_ids`.
+    // 0.5 nests `change.change_type` / `change.member_ids`. 0.8.1 uses
+    // `change.changeType` / `change.memberIds`. Both are read.
     if (changeType === "membersremoved") {
       return {
         id,
@@ -236,8 +237,8 @@ export function chatEventToDm(
 /**
  * Sender of the message this Chat event replies to.
  *
- * chat-xdk puts the claim on `content.replying_to_preview.senderId` (the
- * documented alias is `replyingToPreview`). That claim is usable only when
+ * chat-xdk 0.8.1 puts the claim on `content.replyingToPreview.senderId`.
+ * 0.5.0 used `replying_to_preview`. That claim is usable only when
  * `replyPreviewValidation` is `"valid"` — the SDK checked it against the
  * embedded signed original. `"invalid"` and a missing verdict are untrusted:
  * a forged preview must not choose who gets warned or kicked.
@@ -264,7 +265,13 @@ function readReaction(
   if (kind !== "reaction" && kind !== "reactionRemoved" && kind !== "reaction_removed") {
     return undefined;
   }
-  const targetId = readString(content, "targetMessageId", "target_message_id");
+  const targetId = readString(
+    content,
+    "targetMessageSequenceId",
+    "target_message_sequence_id",
+    "targetMessageId",
+    "target_message_id",
+  );
   const emoji = typeof content.emoji === "string" ? content.emoji : undefined;
   return { removed: kind !== "reaction", targetId, emoji };
 }
@@ -428,9 +435,9 @@ const EDIT_KINDS = new Set(["messageedit", "edit", "editedmessage"]);
 const DELETE_KINDS = new Set(["messagedelete", "messagedeleted", "delete", "deletedmessage"]);
 
 /**
- * chat-xdk keeps an edit inside the decrypted message as `message_edit`
- * (`updated_text` plus the target sequence). Some builds use `contentType`
- * `messageEdit` on a `type: "message"` event, and some set `type` itself.
+ * chat-xdk 0.8.1 keeps an edit inside the decrypted message as `contentType`
+ * `edit` (`updatedText` plus `targetMessageSequenceId`). Older builds use
+ * `message_edit` / `messageEdit` and `updated_text`.
  */
 function readHistoryEdit(
   event: DecryptedEvent,
@@ -466,9 +473,10 @@ function readHistoryEdit(
 
 /**
  * A user or moderator delete is `MessageEventDetail.messageDeleteEvent`, a
- * sibling of the encrypted create, not a content variant. chat-xdk surfaces
- * that as `type: "messageDelete"` when the decrypt path emits it. The target
- * ids live on the payload; the event's own sequence id is not the target.
+ * sibling of the encrypted create, not a content variant. chat-xdk 0.8.1
+ * surfaces that as `type: "messageDeleted"` with `sequenceIds`. Older builds
+ * use `messageDelete`. The target ids live on the payload; the event's own
+ * sequence id is not the target.
  */
 function readHistoryDelete(event: DecryptedEvent):
   | {
@@ -553,6 +561,12 @@ export function readInboundMedia(event: DecryptedEvent): ChatMediaRef[] {
   return collectInboundMedia(event).files;
 }
 
+function stampEncodedEvent(files: ChatMediaRef[], encodedEvent: string | undefined): ChatMediaRef[] {
+  const encoded = encodedEvent?.trim();
+  if (!encoded || files.length === 0) return files;
+  return files.map((file) => ({ ...file, encodedEvent: encoded }));
+}
+
 function collectInboundMedia(event: DecryptedEvent): { kinds: ChatMediaKind[]; files: ChatMediaRef[] } {
   const found: Array<Omit<ChatMediaRef, "index" | "keyVersion">> = [];
   const kinds = new Set<ChatMediaKind>();
@@ -595,7 +609,13 @@ function collectInboundMedia(event: DecryptedEvent): { kinds: ChatMediaKind[]; f
       found.push({ mediaHashKey: hash, kind: "image" });
     }
   }
-  const keyVersion = readString(event, "keyVersion", "key_version");
+  const keyVersion = readString(
+    event,
+    "conversationKeyVersion",
+    "conversation_key_version",
+    "keyVersion",
+    "key_version",
+  );
   return {
     kinds: [...kinds],
     files: found.map((file, offset) => ({

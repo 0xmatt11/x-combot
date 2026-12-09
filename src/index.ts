@@ -291,9 +291,9 @@ async function main(): Promise<void> {
     ...(env.chatMediaBackupMaxBytes !== undefined ? { maxBytes: env.chatMediaBackupMaxBytes } : {}),
     download: (conversationId, mediaHashKey, maxBytes) =>
       client.downloadChatMedia(conversationId, mediaHashKey, { maxBytes }),
-    decrypt: (conversationId, keyVersion, bytes) => {
+    decrypt: (conversationId, keyVersion, bytes, context) => {
       if (!chatService) throw new Error("Chat is not open.");
-      return chatService.decryptChatMedia(conversationId, keyVersion, bytes);
+      return chatService.decryptChatMedia(conversationId, keyVersion, bytes, context);
     },
     hasKey: (conversationId, keyVersion) => chatService?.hasMediaKey(conversationId, keyVersion) ?? false,
     rateLimitHoldMs: () => chatService?.publicKeyHealth().backoffMs ?? 0,

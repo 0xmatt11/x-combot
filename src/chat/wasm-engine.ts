@@ -2,11 +2,14 @@ import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { encryptedFileSize } from "@xdevplatform/chat-xdk-server";
 import type {
   ActionSignature,
   ChatCipher,
   ChatEntity,
   ChatMediaAttachment,
+  ChatMediaOpenParams,
+  ChatMediaSealParams,
   ConversationKeySet,
   DecryptEventsResult,
   DecryptedEvent,
@@ -21,12 +24,12 @@ import type {
 import { mergeConversationKeySets, missingConversationKeyVersion } from "./conversation-keys.js";
 
 /**
- * Crypto methods shared by the WASM `Chat` class and the public
- * `createChat()` wrapper. `ChatWithJuicebox` (what `createChat()` returns)
- * does not forward `importKeys` / `exportKeys`. The WASM `Chat` class in the
- * same package does: the wrapper calls them internally to move Juicebox
- * secret bytes into the engine. A server persists that blob with
- * `exportKeys()` after unlock.
+ * Crypto methods the bot calls. `@xdevplatform/chat-xdk` 0.8.1's public
+ * `createChat()` keeps private keys in Juicebox and does not expose
+ * `importKeys` / `exportKeys`. `@xdevplatform/chat-xdk-server` is the
+ * supported Node entry: the same engine, and `importKeys({ keys,
+ * signingKeyVersion })` loads `data/chat-keys.json` with no PIN.
+ * This facade keeps the positional calls the rest of the bot already makes.
  */
 export interface XdkLike {
   setIdentity(userId: string, signingKeyVersion: string): void;
@@ -71,12 +74,17 @@ export interface XdkLike {
     replyToSequenceId?: string;
     replyToSenderId?: string;
     replyToText?: string;
+    replyToCkces?: string[];
   }): SendPayload & {
     encodedEventSignature?: string;
+    eventB64?: string;
   };
   encryptStream(plaintext: Uint8Array, conversationKey: Uint8Array): Uint8Array;
-  /** chat-xdk 0.5.0. Absent only on a test double. */
+  /** Conversation-key file decrypt. Absent only on a test double. */
   decryptStream?(encrypted: Uint8Array, conversationKey: Uint8Array): Uint8Array;
+  encryptedMediaSize?(plaintextBytes: number): number;
+  encryptMediaForMessage?(params: ChatMediaSealParams): Uint8Array;
+  decryptMediaForMessage?(params: ChatMediaOpenParams): Uint8Array;
   prepareMessageDelete(params: {
     conversationId: string;
     sequenceIds: string[];
@@ -138,8 +146,9 @@ export async function loadWasmModule(): Promise<XdkModule> {
 }
 
 export async function createWasmChat(): Promise<XdkLike> {
-  const wasm = await loadWasmModule();
-  return new wasm.Chat();
+  const { createChat } = await import("@xdevplatform/chat-xdk-server");
+  const chat = await createChat();
+  return adaptServerChat(chat as unknown as ServerChatLike);
 }
 
 export function wrapCipher(inner: XdkLike, identity?: LoadedChatIdentity): ChatCipher {
@@ -166,11 +175,10 @@ export function wrapCipher(inner: XdkLike, identity?: LoadedChatIdentity): ChatC
       inner.setSigningKeys(keys);
     },
     /**
-     * chat-xdk stays at 0.5.0. This call verifies every signing key passed,
-     * on every call. 0.7.x does not cache that ECDSA work either: stored keys
-     * get the same identity-binding check as keys passed in, and
-     * `setCacheKeys` caches conversation keys only. The worker passes a
-     * per-call subset and retries with the full list after a key mismatch.
+     * chat-xdk 0.8.1 still checks each signing key it is given. `setCacheKeys`
+     * caches conversation keys, not that identity-binding work. The worker
+     * passes a per-call subset and retries with the full list after a key
+     * mismatch.
      */
     decryptEvents(eventsB64, signingKeys, priorKeys) {
       const signing = signingKeys && signingKeys.length > 0 ? signingKeys : undefined;
@@ -242,6 +250,9 @@ export function wrapCipher(inner: XdkLike, identity?: LoadedChatIdentity): ChatC
         ...(options?.replyToSequenceId ? { replyToSequenceId: options.replyToSequenceId } : {}),
         ...(options?.replyToSenderId ? { replyToSenderId: options.replyToSenderId } : {}),
         ...(options?.replyToText ? { replyToText: options.replyToText } : {}),
+        ...(options?.replyToCkces && options.replyToCkces.length > 0
+          ? { replyToCkces: options.replyToCkces }
+          : {}),
       });
       return readSendPayload(payload);
     },
@@ -253,6 +264,24 @@ export function wrapCipher(inner: XdkLike, identity?: LoadedChatIdentity): ChatC
         throw new Error("This chat-xdk build cannot decrypt media.");
       }
       return inner.decryptStream(encrypted, conversationKey);
+    },
+    encryptedMediaSize(plaintextBytes) {
+      if (!inner.encryptedMediaSize) {
+        throw new Error("This chat-xdk build cannot size media ciphertext.");
+      }
+      return inner.encryptedMediaSize(plaintextBytes);
+    },
+    encryptMediaForMessage(params) {
+      if (!inner.encryptMediaForMessage) {
+        throw new Error("This chat-xdk build cannot seal media for a message.");
+      }
+      return inner.encryptMediaForMessage(params);
+    },
+    decryptMediaForMessage(params) {
+      if (!inner.decryptMediaForMessage) {
+        throw new Error("This chat-xdk build cannot open media for a message.");
+      }
+      return inner.decryptMediaForMessage(params);
     },
     prepareMessageDelete(conversationId, sequenceIds, deleteForAll) {
       return inner.prepareMessageDelete({ conversationId, sequenceIds, deleteForAll });
@@ -276,6 +305,8 @@ export function importIdentity(chat: XdkLike, privateKeysB64: string, version: s
     if (bytes.length === 0) {
       throw new Error("Chat identity file has an empty private key.");
     }
+    // 0.8.1 takes `{ keys, signingKeyVersion }`. The facade also accepts the
+    // 0.5 positional form so a test double can keep `importKeys(bytes, version)`.
     chat.importKeys(bytes, version);
   } finally {
     bytes.fill(0);
@@ -370,14 +401,24 @@ function encryptFields(options?: EncryptMessageOptions): {
   };
 }
 
-function readSendPayload(payload: SendPayload & { encoded_event_signature?: string }): SendPayload {
+function readSendPayload(
+  payload: SendPayload & {
+    encoded_event_signature?: string;
+    encodedMessageCreateEvent?: string;
+    encodedMessageEventSignature?: string;
+  },
+): SendPayload {
+  const eventB64 = payload.eventB64;
   return {
     messageId: payload.messageId,
-    encryptedContent: payload.encryptedContent,
+    encryptedContent: payload.encryptedContent || payload.encodedMessageCreateEvent || "",
     encodedEventSignature:
       payload.encodedEventSignature ??
+      payload.encodedMessageEventSignature ??
       payload.encoded_event_signature ??
       "",
+    ...(eventB64 ? { eventB64 } : {}),
+    ...(payload.signatureVersion ? { signatureVersion: payload.signatureVersion } : {}),
   };
 }
 
@@ -393,4 +434,283 @@ export function exportIdentity(chat: XdkLike): string {
   } finally {
     copy.fill(0);
   }
+}
+
+/**
+ * `@xdevplatform/chat-xdk-server` `ServerChat`. Params objects and camelCase
+ * results stay inside this adapter. Callers keep the positional facade.
+ */
+interface ServerChatLike {
+  importKeys(params: { keys: Uint8Array; signingKeyVersion?: string | null }): void;
+  exportKeys(): Uint8Array;
+  setIdentity(params: { userId: string; signingKeyVersion: string }): void;
+  setCacheKeys(enabled: boolean): void;
+  setSigningKeys(keys: SigningKeyEntry[]): void;
+  getPublicKeys(): { identity: string; signing: string };
+  verifyKeyBinding(
+    identityPublicKeyB64: string,
+    signingPublicKeyB64: string,
+    identityPublicKeySignatureB64: string,
+  ): boolean;
+  matchesRegisteredKey(publicKeyB64: string): boolean;
+  decryptEvents(params: {
+    events: string[];
+    signingKeys?: SigningKeyEntry[] | null;
+  }): {
+    events?: { event: DecryptedEvent; originalB64?: string }[];
+    errors?: Record<string, string>;
+    conversationKeys?: {
+      keys?: Record<string, Uint8Array> | Map<string, Uint8Array>;
+      latestVersion?: string | null;
+    };
+  };
+  decryptEvent(params: {
+    eventB64: string;
+    conversationKeys?: Record<string, Uint8Array> | null;
+    signingKeys?: SigningKeyEntry[] | null;
+  }): DecryptedEvent;
+  encryptMessage(params: Record<string, unknown>): ServerSendPayload;
+  encryptReply(params: Record<string, unknown>): ServerSendPayload;
+  encryptFileWithKey(params: { file: Uint8Array; key: Uint8Array }): Uint8Array;
+  decryptFileWithKey(params: { encrypted: Uint8Array; key: Uint8Array }): Uint8Array;
+  encryptFile(params: {
+    file: Uint8Array;
+    eventB64: string;
+    mediaHashKey: string;
+    conversationKey?: Uint8Array | null;
+    conversationKeyVersion?: string | null;
+  }): Uint8Array;
+  decryptFile(params: {
+    encrypted: Uint8Array;
+    eventB64: string;
+    mediaHashKey: string;
+    conversationKeys?: Record<string, Uint8Array> | null;
+  }): Uint8Array;
+  prepareMessageDelete(params: {
+    conversationId: string;
+    sequenceIds: string[];
+    deleteForAll: boolean;
+  }): ServerPreparedAction;
+  prepareConversationKeyChange(params: {
+    conversationId: string;
+    publicKeys: { userId: string; identityPublicKey: string; publicKeyVersion: string }[];
+  }): ServerPreparedChange;
+  generateKeypairs(): {
+    publicKey: {
+      publicKey: string;
+      signingPublicKey: string;
+      identityPublicKeySignature: string;
+      signingPublicKeySignature?: string;
+      registrationMethod?: string;
+    };
+    version?: string | number;
+    generateVersion?: boolean;
+  };
+  lock(): void;
+}
+
+interface ServerSendPayload {
+  messageId: string;
+  encodedMessageCreateEvent?: string;
+  encodedMessageEventSignature?: string;
+  eventB64?: string;
+  encryptedContent?: string;
+  encodedEventSignature?: string;
+  signatureInfo?: { signatureVersion?: string; publicKeyVersion?: string };
+}
+
+interface ServerActionEntry {
+  messageId: string;
+  encodedMessageEventDetail: string;
+  messageEventSignature?: {
+    signature?: string;
+    signatureVersion?: string;
+    publicKeyVersion?: string;
+  };
+  signature?: string;
+  signatureVersion?: string;
+  publicKeyVersion?: string;
+}
+
+interface ServerPreparedAction {
+  actionSignatures?: ServerActionEntry[];
+}
+
+interface ServerPreparedChange {
+  conversationId: string;
+  conversationKeyVersion: string;
+  conversationKey?: Uint8Array;
+  conversationParticipantKeys?: {
+    userId: string;
+    encryptedConversationKey: string;
+    publicKeyVersion: string;
+  }[];
+  participantKeys?: { userId: string; encryptedKey: string; publicKeyVersion: string }[];
+  actionSignatures?: ServerActionEntry[];
+}
+
+function adaptServerChat(chat: ServerChatLike): XdkLike {
+  return {
+    setIdentity(userId, signingKeyVersion) {
+      chat.setIdentity({ userId, signingKeyVersion });
+    },
+    setCacheKeys(enabled) {
+      chat.setCacheKeys(enabled);
+    },
+    setSigningKeys(keys) {
+      chat.setSigningKeys(keys);
+    },
+    getPublicKeys() {
+      return chat.getPublicKeys();
+    },
+    verifyKeyBinding(identityPublicKey, signingPublicKey, identityPublicKeySignature) {
+      return chat.verifyKeyBinding(identityPublicKey, signingPublicKey, identityPublicKeySignature);
+    },
+    matchesRegisteredKey(publicKey) {
+      return chat.matchesRegisteredKey(publicKey);
+    },
+    decryptEvents(events, signingKeys) {
+      const result = chat.decryptEvents({
+        events,
+        ...(signingKeys && signingKeys.length > 0 ? { signingKeys } : {}),
+      });
+      const extracted = copyConversationKeys(result.conversationKeys);
+      return {
+        messages: result.events ?? [],
+        errors: { ...(result.errors ?? {}) },
+        ...(extracted ? { conversationKeys: extracted } : {}),
+      };
+    },
+    decryptEvent(eventB64, conversationKeys, signingKeys) {
+      return chat.decryptEvent({
+        eventB64,
+        ...(conversationKeys ? { conversationKeys } : {}),
+        ...(signingKeys && signingKeys.length > 0 ? { signingKeys } : {}),
+      });
+    },
+    encryptMessage(params) {
+      return readServerSend(chat.encryptMessage(params as Record<string, unknown>));
+    },
+    encryptReply(params) {
+      return readServerSend(chat.encryptReply(params as Record<string, unknown>));
+    },
+    encryptStream(plaintext, conversationKey) {
+      return chat.encryptFileWithKey({ file: plaintext, key: conversationKey });
+    },
+    decryptStream(encrypted, conversationKey) {
+      return chat.decryptFileWithKey({ encrypted, key: conversationKey });
+    },
+    encryptedMediaSize(plaintextBytes) {
+      return encryptedFileSize(plaintextBytes);
+    },
+    encryptMediaForMessage(params) {
+      return chat.encryptFile({
+        file: params.plaintext,
+        eventB64: params.eventB64,
+        mediaHashKey: params.mediaHashKey,
+        ...(params.conversationKey ? { conversationKey: params.conversationKey } : {}),
+        ...(params.conversationKeyVersion
+          ? { conversationKeyVersion: params.conversationKeyVersion }
+          : {}),
+      });
+    },
+    decryptMediaForMessage(params) {
+      const version = params.conversationKeyVersion;
+      const key = params.conversationKey;
+      return chat.decryptFile({
+        encrypted: params.encrypted,
+        eventB64: params.eventB64,
+        mediaHashKey: params.mediaHashKey,
+        ...(version && key ? { conversationKeys: { [version]: key } } : {}),
+      });
+    },
+    prepareMessageDelete(params) {
+      const prepared = chat.prepareMessageDelete(params);
+      const entry = prepared.actionSignatures?.[0];
+      if (!entry) throw new Error("prepareMessageDelete returned no action signature.");
+      return flattenAction(entry);
+    },
+    prepareConversationKeyChange(params) {
+      const prepared = chat.prepareConversationKeyChange({
+        conversationId: params.conversationId,
+        publicKeys: params.publicKeys.map((key) => ({
+          userId: key.userId,
+          identityPublicKey: key.publicKey,
+          publicKeyVersion: key.keyVersion,
+        })),
+      });
+      const participants =
+        prepared.conversationParticipantKeys?.map((key) => ({
+          userId: key.userId,
+          encryptedKey: key.encryptedConversationKey,
+          publicKeyVersion: key.publicKeyVersion,
+        })) ??
+        prepared.participantKeys ??
+        [];
+      const change: PreparedKeyChange & { conversationKey?: Uint8Array } = {
+        conversationId: prepared.conversationId,
+        conversationKeyVersion: prepared.conversationKeyVersion,
+        participantKeys: participants,
+        actionSignatures: (prepared.actionSignatures ?? []).map(flattenAction),
+      };
+      if (prepared.conversationKey) change.conversationKey = prepared.conversationKey;
+      return change;
+    },
+    importKeys(keys, version) {
+      chat.importKeys({
+        keys,
+        ...(version ? { signingKeyVersion: version } : {}),
+      });
+    },
+    exportKeys() {
+      return chat.exportKeys();
+    },
+    lock() {
+      chat.lock();
+    },
+    generateKeypairs() {
+      return chat.generateKeypairs();
+    },
+  };
+}
+
+function readServerSend(payload: ServerSendPayload): SendPayload & { encodedEventSignature?: string } {
+  return {
+    messageId: payload.messageId,
+    encryptedContent: payload.encodedMessageCreateEvent ?? payload.encryptedContent ?? "",
+    encodedEventSignature: payload.encodedMessageEventSignature ?? payload.encodedEventSignature ?? "",
+    ...(payload.eventB64 ? { eventB64: payload.eventB64 } : {}),
+    ...(payload.signatureInfo?.signatureVersion
+      ? { signatureVersion: payload.signatureInfo.signatureVersion }
+      : {}),
+  };
+}
+
+function flattenAction(entry: ServerActionEntry): ActionSignature {
+  const nested = entry.messageEventSignature;
+  return {
+    messageId: entry.messageId,
+    encodedMessageEventDetail: entry.encodedMessageEventDetail,
+    signature: nested?.signature ?? entry.signature ?? "",
+    signatureVersion: nested?.signatureVersion ?? entry.signatureVersion ?? "",
+    publicKeyVersion: nested?.publicKeyVersion ?? entry.publicKeyVersion ?? "",
+  };
+}
+
+function copyConversationKeys(
+  raw: {
+    keys?: Record<string, Uint8Array> | Map<string, Uint8Array>;
+    latestVersion?: string | null;
+  } | undefined,
+): ConversationKeySet | undefined {
+  if (!raw?.keys) return undefined;
+  const entries = raw.keys instanceof Map ? [...raw.keys.entries()] : Object.entries(raw.keys);
+  const keys: Record<string, Uint8Array> = {};
+  for (const [version, value] of entries) {
+    if (!version || !(value instanceof Uint8Array) || value.byteLength === 0) continue;
+    keys[version] = new Uint8Array(value);
+  }
+  if (Object.keys(keys).length === 0) return undefined;
+  const latestVersion = typeof raw.latestVersion === "string" && raw.latestVersion ? raw.latestVersion : null;
+  return { keys, latestVersion };
 }

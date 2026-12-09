@@ -4,7 +4,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { chatEventToDm } from "../src/chat/normalize.js";
-import { generateIdentity, readKeyFile, writeKeyFile } from "../src/chat/identity.js";
+import { createServer } from "node:http";
+import { generateIdentity, openChatCipher, readKeyFile, writeKeyFile } from "../src/chat/identity.js";
 import { createWasmChat, importIdentity, loadWasmModule, wrapCipher } from "../src/chat/wasm-engine.js";
 import type { XdkLike } from "../src/chat/wasm-engine.js";
 import { boundSigningEntries } from "../src/chat/signing-keys.js";
@@ -303,9 +304,8 @@ describe("chat-xdk WASM boundary", () => {
     expect(forged.errors).toEqual({});
     const forgedMessage = forged.messages.find((item) => item.event.type === "message");
     expect(forgedMessage?.event.content?.text).toBe(vectors.event_reply_text);
-    const preview = forgedMessage?.event.content?.replying_to_preview as
-      | { messageText?: string }
-      | undefined;
+    const preview = (forgedMessage?.event.content?.replyingToPreview ??
+      forgedMessage?.event.content?.replying_to_preview) as { messageText?: string } | undefined;
     expect(preview?.messageText).toBe(vectors.event_reply_forged_preview_text);
     const forgedDm = chatEventToDm(
       vectors.event_conversation_id,
@@ -459,5 +459,170 @@ describe("chat-xdk WASM boundary", () => {
     expect(remembered.errors).toEqual({});
     expect(remembered.messages[0]?.event.content?.text).toBe("!purge");
     expect(decryptEventKeys[1]?.["100"]).toBe(older);
+  });
+
+  it("forwards replyToCkces when a reply names key-change events", () => {
+    const seen: unknown[] = [];
+    const inner = {
+      encryptReply(params: unknown) {
+        seen.push(params);
+        return { messageId: "r", encryptedContent: "e", encodedEventSignature: "s" };
+      },
+      getPublicKeys() {
+        return { identity: "", signing: "" };
+      },
+    } as unknown as XdkLike;
+    const cipher = wrapCipher(inner);
+    cipher.encryptReply("g1", "pong", {
+      replyToEvent: "blob-parent",
+      replyToCkces: ["kc-1", "kc-2"],
+    });
+    expect(seen[0]).toMatchObject({
+      conversationId: "g1",
+      text: "pong",
+      replyToEvent: "blob-parent",
+      replyToCkces: ["kc-1", "kc-2"],
+    });
+  });
+
+  it("opens the replied-to message when replyToCkces carries its key change", async () => {
+    const cipher = await openFixtureChat();
+    const other = new Uint8Array(32).fill(7);
+    expect(() =>
+      cipher.encryptReply(vectors.event_conversation_id, "re", {
+        replyToEvent: vectors.event_message_b64,
+        conversationKey: other,
+        conversationKeyVersion: "2002",
+      }),
+    ).toThrow(/reply_to_ckces/);
+    const reply = cipher.encryptReply(vectors.event_conversation_id, "re", {
+      replyToEvent: vectors.event_message_b64,
+      conversationKey: other,
+      conversationKeyVersion: "2002",
+      replyToCkces: [vectors.event_key_change_b64],
+    });
+    expect(reply.encodedEventSignature).toBeTruthy();
+    expect(reply.encryptedContent).not.toContain("re");
+  });
+
+  it("maps camelCase reply fields from a decrypted 0.8.1 event", async () => {
+    const cipher = await openFixtureChat();
+    const valid = cipher.decryptEvents([vectors.event_key_change_b64, vectors.event_reply_valid_b64]);
+    expect(valid.errors).toEqual({});
+    const message = valid.messages.find((item) => item.event.type === "message");
+    expect(message?.event.content?.replyingToPreview).toBeTruthy();
+    expect(message?.event.conversationKeyVersion).toBeTruthy();
+    const dm = chatEventToDm(
+      vectors.event_conversation_id,
+      { id: "reply-camel", sender_id: vectors.event_sender_id, encoded_event: vectors.event_reply_valid_b64 },
+      message!.event,
+    );
+    expect(dm?.replyToSenderId).toBe(vectors.event_sender_id);
+    expect(dm?.replyTo?.verified).toBe(true);
+    expect(dm?.replyTo?.sequenceId).toBeTruthy();
+    const synthetic = chatEventToDm(
+      "g1",
+      { id: "media-1", sender_id: "1111", encoded_event: "blob-media" },
+      {
+        type: "message",
+        id: "media-1",
+        senderId: "1111",
+        conversationKeyVersion: "1001",
+        content: {
+          contentType: "text",
+          text: "photo",
+          attachments: [{ attachmentType: "media", mediaHashKey: "hash-photo", filename: "a.jpg" }],
+        },
+      },
+    );
+    expect(synthetic?.mediaFiles?.[0]?.keyVersion).toBe("1001");
+    expect(synthetic?.mediaFiles?.[0]?.mediaHashKey).toBe("hash-photo");
+    expect(synthetic?.mediaFiles?.[0]?.encodedEvent).toBe("blob-media");
+    const reaction = chatEventToDm(
+      "g1",
+      { id: "react-1", sender_id: "1111" },
+      {
+        type: "message",
+        id: "react-1",
+        senderId: "1111",
+        content: { contentType: "reaction", emoji: "🔥", targetMessageSequenceId: "55" },
+      },
+    );
+    expect(reaction?.eventType).toBe("ReactionAdd");
+    expect(reaction?.reactionTargetSequenceId).toBe("55");
+  });
+
+  it("imports a local key file and decrypts without Juicebox", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "chat-keys-"));
+    const keysPath = path.join(dir, "chat-keys.json");
+    writeKeyFile(keysPath, {
+      schema: 1,
+      user_id: vectors.event_sender_id,
+      version: "1",
+      private_keys_b64: vectors.private_keys_concat_b64,
+      public_key: vectors.identity_public_b64,
+      signing_public_key: vectors.signing_public_b64,
+      registered: true,
+    });
+    const cipher = await openChatCipher({ userId: vectors.event_sender_id, keysPath });
+    expect(cipher.identity?.version).toBe("1");
+    cipher.setSigningKeys([
+      {
+        userId: vectors.event_sender_id,
+        publicKeyVersion: "1",
+        publicKey: vectors.signing_public_b64,
+        identityPublicKey: vectors.identity_public_b64,
+        identityPublicKeySignature: vectors.identity_public_key_signature_b64,
+      },
+    ]);
+    const result = cipher.decryptEvents([vectors.event_key_change_b64, vectors.event_message_b64]);
+    expect(result.errors).toEqual({});
+    const message = result.messages.find((item) => item.event.type === "message");
+    expect(message?.event.content?.text).toBe(vectors.event_message_text);
+  });
+
+  it("decrypts a message sealed with contents_encryption_version", async () => {
+    const previous = process.env.CHAT_XDK_API_BASE_URL;
+    const server = createServer((req, res) => {
+      if (!req.url?.includes("/2/chat/features")) {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ features: { v1_send: true } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("feature server did not bind");
+    process.env.CHAT_XDK_API_BASE_URL = `http://127.0.0.1:${address.port}`;
+    try {
+      const cipher = await openFixtureChat();
+      const seeded = cipher.decryptEvents([vectors.event_key_change_b64, vectors.event_message_b64]);
+      const version = seeded.conversationKeys?.latestVersion;
+      const key = version ? seeded.conversationKeys?.keys[version] : undefined;
+      expect(key?.byteLength).toBe(32);
+      let payload = cipher.encryptMessage(vectors.event_conversation_id, "v1-contents", {
+        conversationKey: key,
+        conversationKeyVersion: version!,
+      });
+      for (let attempt = 0; attempt < 40 && payload.signatureVersion !== "10"; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        payload = cipher.encryptMessage(vectors.event_conversation_id, "v1-contents", {
+          conversationKey: key,
+          conversationKeyVersion: version!,
+        });
+      }
+      expect(payload.signatureVersion).toBe("10");
+      expect(payload.eventB64).toBeTruthy();
+      const opened = cipher.decryptEvents([vectors.event_key_change_b64, payload.eventB64!]);
+      expect(opened.errors).toEqual({});
+      const message = opened.messages.find((item) => item.event.type === "message");
+      expect(message?.event.content?.text).toBe("v1-contents");
+    } finally {
+      if (previous === undefined) delete process.env.CHAT_XDK_API_BASE_URL;
+      else process.env.CHAT_XDK_API_BASE_URL = previous;
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    }
   });
 });

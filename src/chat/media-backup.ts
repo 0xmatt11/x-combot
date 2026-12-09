@@ -58,6 +58,7 @@ export interface ChatMediaBackupOptions {
     conversationId: string,
     keyVersion: string | undefined,
     ciphertext: Uint8Array,
+    context?: { encodedEvent?: string; mediaHashKey?: string },
   ) => Uint8Array;
   /** False while the conversation key for this attachment is not unwrapped yet. */
   hasKey?: (conversationId: string, keyVersion: string | undefined) => boolean;
@@ -396,7 +397,10 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
     }
     let plaintext: Uint8Array;
     try {
-      plaintext = options.decrypt(job.conversationId, job.file.keyVersion, ciphertext);
+      plaintext = options.decrypt(job.conversationId, job.file.keyVersion, ciphertext, {
+        encodedEvent: job.file.encodedEvent,
+        mediaHashKey: job.file.mediaHashKey,
+      });
     } catch (error) {
       retryDownload(job, error);
       return;
@@ -516,6 +520,7 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
                 kind,
                 ...(row.filename ? { filename: row.filename } : {}),
                 ...(row.keyVersion ? { keyVersion: row.keyVersion } : {}),
+                ...(row.encodedEvent ? { encodedEvent: row.encodedEvent } : {}),
                 ...(row.declaredBytes !== undefined ? { filesizeBytes: row.declaredBytes } : {}),
               },
               attempts: 0,
@@ -560,6 +565,7 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
             kind: file.kind,
             filename: file.filename,
             keyVersion: file.keyVersion,
+            encodedEvent: file.encodedEvent,
             declaredBytes: file.filesizeBytes,
             messageTs: input.createdAt,
           });

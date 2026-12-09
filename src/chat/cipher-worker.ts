@@ -10,18 +10,17 @@ import { createWasmChat, importIdentity, wrapCipher } from "./wasm-engine.js";
 import type { ChatCipher } from "./cipher.js";
 
 /**
- * chat-xdk 0.5.0 `decryptEvents` verifies every signing key it is given, about
- * 0.78ms each, on every call, whether there is one message or a page.
+ * chat-xdk 0.8.1 `decryptEvents` still checks every signing key it is given
+ * on every call, whether there is one message or a page.
  * `setSigningKeys` only fills the list used when the argument is omitted. It
  * does not cache that verification. This thread owns that work.
  *
- * chat-xdk 0.7.x (not upgraded; this process stays on 0.5.0) still runs the
- * same identity-binding check for stored keys as for keys passed on the call.
- * A key whose binding fails is left out (`rejected_signing_keys`). Decrypt
+ * Stored keys get the same identity-binding check as keys passed on the call.
+ * A key whose binding fails is left out (`rejectedSigningKeys`). Decrypt
  * filters to the sender. `setCacheKeys` caches conversation keys, not
- * signing-key ECDSA verification. A smaller per-call list is still required
- * on 0.5.0, which is why the parent passes a subset and this thread retries
- * with the full cache only after a no-matching-key or verification error.
+ * signing-key ECDSA verification. The parent passes a subset and this thread
+ * retries with the full cache only after a missing signing key or a
+ * verification error.
  */
 
 interface InitMessage {

@@ -192,6 +192,24 @@ class OffThreadCipher implements RuntimeChatCipher {
     return this.inner.encryptStream(plaintext, conversationKey);
   }
 
+  encryptedMediaSize(plaintextBytes: number): number {
+    const size = this.inner.encryptedMediaSize;
+    if (!size) throw new Error("This chat cipher cannot size media ciphertext.");
+    return size.call(this.inner, plaintextBytes);
+  }
+
+  encryptMediaForMessage(params: Parameters<NonNullable<ChatCipher["encryptMediaForMessage"]>>[0]): Uint8Array {
+    const seal = this.inner.encryptMediaForMessage;
+    if (!seal) throw new Error("This chat cipher cannot seal media for a message.");
+    return seal.call(this.inner, params);
+  }
+
+  decryptMediaForMessage(params: Parameters<NonNullable<ChatCipher["decryptMediaForMessage"]>>[0]): Uint8Array {
+    const open = this.inner.decryptMediaForMessage;
+    if (!open) throw new Error("This chat cipher cannot open media for a message.");
+    return open.call(this.inner, params);
+  }
+
   decryptStream(encrypted: Uint8Array, conversationKey: Uint8Array): Uint8Array {
     const decrypt = this.inner.decryptStream;
     if (!decrypt) throw new Error("This chat cipher cannot decrypt media.");

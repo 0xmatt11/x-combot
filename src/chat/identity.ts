@@ -248,7 +248,7 @@ async function openJuiceboxCipher(options: OpenChatCipherOptions): Promise<ChatC
   try {
     if (!secret || secret.length === 0) {
       throw new Error(
-        "Juicebox unlock finished, but this chat-xdk build did not yield identity bytes. createChat() does not expose exportKeys, and the WASM import during unlock did not run. The key file was not written.",
+        "Juicebox unlock finished, but this chat-xdk build did not yield identity bytes. The public createChat() does not expose exportKeys, and the WASM import during unlock did not run. The key file was not written.",
       );
     }
     const chat = await createWasmChat();
@@ -302,7 +302,7 @@ async function createDefaultJuiceboxChat(args: {
     ...(args.juiceboxModule ? { juiceboxModule: args.juiceboxModule } : {}),
   } as unknown as Parameters<typeof createChat>[0]);
   chat.updateConfig(args.configJson);
-  return chat;
+  return chat as unknown as JuiceboxSession;
 }
 
 function realmTokensFromConfig(config: unknown): Map<string, string> {
@@ -322,17 +322,19 @@ function realmTokensFromConfig(config: unknown): Map<string, string> {
 /**
  * `ChatWithJuicebox.unlock` imports recovered bytes into the WASM `Chat` and
  * then zeroes the JS buffer. `exportKeys` is not on the public wrapper.
- * Copy the bytes inside `importKeys` so we can call WASM `exportKeys` ourselves.
+ * Copy the bytes inside `importKeys` so we can call the server chat's
+ * `exportKeys` ourselves. 0.8.1 passes `{ keys, signingKeyVersion }`.
  */
 async function captureImportedKeys(unlock: () => Promise<void>): Promise<Uint8Array | undefined> {
   const wasm = await loadWasmModule();
   const proto = wasm.Chat.prototype as {
-    importKeys: (keys: Uint8Array, version?: string | null) => void;
+    importKeys: (keys: Uint8Array | { keys?: Uint8Array }, version?: string | null) => void;
   };
   const original = proto.importKeys;
   let captured: Uint8Array | undefined;
-  proto.importKeys = function (keys: Uint8Array, version?: string | null) {
-    if (keys?.length) captured = new Uint8Array(keys);
+  proto.importKeys = function (keys: Uint8Array | { keys?: Uint8Array }, version?: string | null) {
+    const bytes = keys instanceof Uint8Array ? keys : keys?.keys;
+    if (bytes?.length) captured = new Uint8Array(bytes);
     return original.call(this, keys, version);
   };
   try {
@@ -358,8 +360,10 @@ export async function generateIdentity(userId: string): Promise<{
     throw new Error("chat-xdk generateKeypairs is unavailable.");
   }
   const registration = chat.generateKeypairs();
-  const version = String(registration.version ?? "");
-  if (!version) throw new Error("generateKeypairs did not return a version.");
+  // 0.8.1's generateKeypairs does not assign a public-key version. X assigns
+  // `public_key_version` on POST. "0" is only a local stand-in until that
+  // response replaces it. A digit string is what setIdentity accepts.
+  const version = String(registration.version ?? "") || "0";
   const privateKeysB64 = exportIdentity(chat);
   chat.setIdentity(userId, version);
   chat.setCacheKeys(true);

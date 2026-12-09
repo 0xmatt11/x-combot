@@ -27,6 +27,7 @@ help_short: |
   !ask — ask the bot
   !rules — group rules
   !summarize — recap this chat
+  Newer encryption — messages that failed to decrypt now show up
   !imagine — make an image
   !video — short video
   !voice — speak a line
@@ -57,6 +58,7 @@ help: |
   Web search — the bot can search the web when a question needs newer public info
   Workers — a complex ask runs up to 5 in-bot workers at once. Extra work waits
   !summarize — recap this chat
+  Newer encrypted messages — messages sealed with the current X Chat encryption are read. A message that used to fail decrypt for that reason now shows up
   !analyze — ask about this chat
   Rate limit — if X Chat blocks !ask, !summarize, or !analyze, I say so and retry
   !request <idea> — file a feature (!featurerequest)

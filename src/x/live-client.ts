@@ -590,18 +590,50 @@ export class LiveXClient implements XClient {
     if (ciphertext.byteLength === 0) {
       throw new Error("Chat media upload received empty ciphertext.");
     }
+    const started = await this.beginChatMediaUpload(conversationId, ciphertext.byteLength);
+    await this.finishChatMediaUpload(
+      conversationId,
+      started.sessionId,
+      started.mediaHashKey,
+      ciphertext,
+    );
+    return started.mediaHashKey;
+  }
+
+  /** Reserve `media_hash_key` for a ciphertext of `totalBytes`. Does not upload bytes. */
+  async beginChatMediaUpload(
+    conversationId: string,
+    totalBytes: number,
+  ): Promise<{ sessionId: string; mediaHashKey: string }> {
+    if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
+      throw new Error("Chat media upload received an empty size.");
+    }
     const conversation = chatMediaConversationId(conversationId);
     const initialized = await this.request<{
       data?: { session_id?: string; media_hash_key?: string };
     }>("/2/chat/media/upload/initialize", {
       method: "POST",
-      json: { conversation_id: conversation, total_bytes: ciphertext.byteLength },
+      json: { conversation_id: conversation, total_bytes: totalBytes },
     });
     const sessionId = initialized.data?.session_id;
     const mediaHashKey = initialized.data?.media_hash_key;
     if (!sessionId || !mediaHashKey) {
       throw new Error("Chat media initialize returned no session_id/media_hash_key.");
     }
+    return { sessionId, mediaHashKey };
+  }
+
+  /** Append and finalize ciphertext for a session from {@link beginChatMediaUpload}. */
+  async finishChatMediaUpload(
+    conversationId: string,
+    sessionId: string,
+    mediaHashKey: string,
+    ciphertext: Uint8Array,
+  ): Promise<void> {
+    if (ciphertext.byteLength === 0) {
+      throw new Error("Chat media upload received empty ciphertext.");
+    }
+    const conversation = chatMediaConversationId(conversationId);
     const chunkSize = 3 * 1024 * 1024;
     let parts = 0;
     for (let offset = 0, segment = 0; offset < ciphertext.byteLength; offset += chunkSize, segment += 1) {
@@ -625,7 +657,6 @@ export class LiveXClient implements XClient {
         num_parts: String(Math.max(parts, 1)),
       },
     });
-    return mediaHashKey;
   }
 
   /**
