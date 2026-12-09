@@ -354,7 +354,7 @@ describe("decrypt worker", () => {
   });
 
   it("does not block the main thread for a decrypt with 1,500 keys", async () => {
-    const identity = await generateIdentity("bot-bench");
+    const identity = await generateIdentity("2102775573999235073");
     const opened = wrapCipher(identity.chat, {
       userId: identity.file.user_id,
       version: identity.file.version,
@@ -414,7 +414,7 @@ function realKey(index: number): SigningKeyEntry {
   const { publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const spki = publicKey.export({ type: "spki", format: "der" }).toString("base64");
   return {
-    userId: `user-${index}`,
+    userId: String(1_000_000_000 + index),
     publicKeyVersion: "1",
     publicKey: spki,
     identityPublicKey: spki,

@@ -47,9 +47,11 @@ export function latestKeyVersion(versions: Iterable<string>): string | undefined
  * Older test doubles say `Conversation key version … is not in available versions`.
  */
 export function missingConversationKeyVersion(message: string): string | undefined {
-  const quoted = message.match(/key version '([^']+)'/i);
+  // 0.5: "key version '100'". 0.8.1: "no conversation key for version '1001'".
+  const quoted =
+    message.match(/key version '([^']+)'/i) ?? message.match(/for version '([^']+)'/i);
   if (quoted?.[1]) return quoted[1];
-  const plain = message.match(/key version (\S+)/i);
+  const plain = message.match(/key version (\S+)/i) ?? message.match(/for version (\S+)/i);
   if (!plain?.[1]) return undefined;
   const version = plain[1].replace(/[.,;:]+$/, "");
   return version || undefined;
@@ -58,7 +60,7 @@ export function missingConversationKeyVersion(message: string): string | undefin
 /** True when the ciphertext needs a conversation key this process does not have yet. */
 export function isMissingConversationKeyError(message: string): boolean {
   if (missingConversationKeyVersion(message)) return true;
-  return /no matching key found|not in available versions/i.test(message);
+  return /no matching key found|not in available versions|no conversation key for version/i.test(message);
 }
 
 /**

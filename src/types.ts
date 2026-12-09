@@ -281,6 +281,11 @@ export interface ChatMediaRef {
   filesizeBytes?: number;
   /** Conversation key version this blob was encrypted under. */
   keyVersion?: string;
+  /**
+   * Base64 raw signed message. chat-xdk 0.8.1 `decryptFile` needs it for a
+   * v1 attachment (`contents_encryption_version`). Not logged.
+   */
+  encodedEvent?: string;
 }
 
 export interface DmEvent {

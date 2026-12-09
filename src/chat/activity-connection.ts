@@ -28,8 +28,8 @@ export interface DedicatedActivityStreamOptions {
  *
  * The session is not shared with polls and sends. That isolation is not what
  * was freezing the process. Measured on 2026-11-29: the Activity socket was
- * healthy, and the main thread sat at 100% CPU inside chat-xdk 0.5.0
- * `decryptEvents`, which verifies every signing key it is given. While that
+ * healthy, and the main thread sat at 100% CPU inside chat-xdk
+ * `decryptEvents`, which checks every signing key it is given. While that
  * ran, the process could not read bytes already delivered, so replies were
  * minutes late. Decrypt now runs on a worker. `backfill_minutes` asks X for
  * a short replay on each connect; the engine drops events already stored in

@@ -1,14 +1,14 @@
 import type { DecryptEventsResult, SigningKeyEntry } from "./cipher.js";
 
 /**
- * chat-xdk 0.5.0 verifies every signing key it is given, on every call.
+ * chat-xdk 0.8.1 still checks every signing key it is given, on every call.
  * A subset that misses the sender fails with one of these. The worker then
  * retries that blob with the full cache. A missing conversation key is not
  * this case: more signing keys will not unwrap it.
  */
 export function decryptErrorNeedsFullKeyList(message: string): boolean {
-  if (/not in available versions/i.test(message)) return false;
-  return /no matching|signature missing|ecdsa mismatch|signature verification failed/i.test(message);
+  if (/not in available versions|no conversation key for version/i.test(message)) return false;
+  return /no matching|no signing key|signature missing|ecdsa mismatch|signature verification failed/i.test(message);
 }
 
 export function blobsNeedingFullKeys(

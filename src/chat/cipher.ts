@@ -34,6 +34,9 @@ export interface DecryptedEvent {
     emoji?: string;
     targetMessageId?: string;
     target_message_id?: string;
+    /** chat-xdk 0.8.1 reaction and edit target. The sequence id, not the signed message id. */
+    targetMessageSequenceId?: string;
+    target_message_sequence_id?: string;
     /** chat-xdk types this as `unknown`. Shape is read in normalize.ts. */
     replyingToPreview?: unknown;
     /** WASM decrypt uses snake_case for the preview object. */
@@ -51,7 +54,12 @@ export interface DecryptedEvent {
    * `media` | `url` | `post` | `unifiedCard`). Media is not a link.
    */
   attachments?: unknown;
-  /** Conversation key version this message and its media were encrypted under. */
+  /**
+   * Conversation key version this message and its media were encrypted under.
+   * chat-xdk 0.8.1 names this `conversationKeyVersion`. 0.5.0 used `keyVersion`.
+   */
+  conversationKeyVersion?: string;
+  conversation_key_version?: string;
   keyVersion?: string;
   key_version?: string;
   /** Media hash keys chat-xdk derives from attachments. */
@@ -66,6 +74,9 @@ export interface DecryptedEvent {
   memberIds?: string[];
   /** WASM field name beside `change_type`. Not `current_member_ids`. */
   member_ids?: string[];
+  /** chat-xdk 0.8.1 `messageDeleted` targets. */
+  sequenceIds?: string[];
+  sequence_ids?: string[];
   change?: {
     changeType?: string;
     change_type?: string;
@@ -135,12 +146,43 @@ export interface EncryptReplyOptions extends EncryptMessageOptions {
   replyToSequenceId?: string;
   replyToSenderId?: string;
   replyToText?: string;
+  /**
+   * Base64 key-change events for a replied-to message under another
+   * conversation-key version. chat-xdk 0.8.1 names this `replyToCkces`.
+   */
+  replyToCkces?: string[];
 }
 
 export interface SendPayload {
   messageId: string;
   encryptedContent: string;
   encodedEventSignature: string;
+  /**
+   * Base64 of the signed event that was just built. chat-xdk 0.8.1 returns
+   * this as `eventB64`. File encryption uses it so the file key matches the
+   * message, including a v1 message (`contents_encryption_version` 1).
+   */
+  eventB64?: string;
+  /** `"7"` for a v0 send, `"10"` when `contents_encryption_version` is set. */
+  signatureVersion?: string;
+}
+
+/** Encrypt one attachment after the message that names it has been built. */
+export interface ChatMediaSealParams {
+  plaintext: Uint8Array;
+  eventB64: string;
+  mediaHashKey: string;
+  conversationKey?: Uint8Array;
+  conversationKeyVersion?: string;
+}
+
+/** Decrypt one attachment using the message event that carries it. */
+export interface ChatMediaOpenParams {
+  encrypted: Uint8Array;
+  eventB64: string;
+  mediaHashKey: string;
+  conversationKey?: Uint8Array;
+  conversationKeyVersion?: string;
 }
 
 export interface ActionSignature {
@@ -204,13 +246,22 @@ export interface ChatCipher {
   encryptMessage(conversationId: string, text: string, options?: EncryptMessageOptions): SendPayload;
   /** Encrypt a reply to an existing Chat message. Same payload shape as `encryptMessage`. */
   encryptReply(conversationId: string, text: string, options?: EncryptReplyOptions): SendPayload;
-  /** Streaming encrypt for Chat media (`encryptStream` / secretstream). */
+  /** Streaming encrypt for Chat media (`encryptFileWithKey` / secretstream). */
   encryptStream(plaintext: Uint8Array, conversationKey: Uint8Array): Uint8Array;
   /**
-   * Streaming decrypt for Chat media. Optional so test ciphers that only
-   * encrypt can omit it. chat-xdk 0.5.0 implements this.
+   * Streaming decrypt for Chat media sealed under the conversation key.
+   * Optional so test ciphers that only encrypt can omit it.
    */
   decryptStream?(encrypted: Uint8Array, conversationKey: Uint8Array): Uint8Array;
+  /** Ciphertext length of `plaintextBytes`, before the message exists. */
+  encryptedMediaSize?(plaintextBytes: number): number;
+  /**
+   * Seal a file for the message `eventB64` names. 0.8.1 derives the file
+   * key from that message, so a v1 send and a v0 send both open.
+   */
+  encryptMediaForMessage?(params: ChatMediaSealParams): Uint8Array;
+  /** Open a file with the message event. Covers v0 and v1 attachments. */
+  decryptMediaForMessage?(params: ChatMediaOpenParams): Uint8Array;
   prepareMessageDelete(
     conversationId: string,
     sequenceIds: string[],
@@ -248,6 +299,9 @@ export interface RuntimeChatCipher {
   encryptReply(conversationId: string, text: string, options?: EncryptReplyOptions): SendPayload;
   encryptStream(plaintext: Uint8Array, conversationKey: Uint8Array): Uint8Array;
   decryptStream?(encrypted: Uint8Array, conversationKey: Uint8Array): Uint8Array;
+  encryptedMediaSize?(plaintextBytes: number): number;
+  encryptMediaForMessage?(params: ChatMediaSealParams): Uint8Array;
+  decryptMediaForMessage?(params: ChatMediaOpenParams): Uint8Array;
   prepareMessageDelete(
     conversationId: string,
     sequenceIds: string[],

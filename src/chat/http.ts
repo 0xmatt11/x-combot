@@ -60,6 +60,21 @@ export interface ChatHttp {
    */
   uploadChatMedia(conversationId: string, ciphertext: Uint8Array): Promise<string>;
   /**
+   * Reserve a media hash before the message exists. `totalBytes` is the
+   * ciphertext length (`encryptedFileSize`). The file is sealed after the
+   * message is built, then {@link finishChatMediaUpload} uploads it.
+   */
+  beginChatMediaUpload?(
+    conversationId: string,
+    totalBytes: number,
+  ): Promise<{ sessionId: string; mediaHashKey: string }>;
+  finishChatMediaUpload?(
+    conversationId: string,
+    sessionId: string,
+    mediaHashKey: string,
+    ciphertext: Uint8Array,
+  ): Promise<void>;
+  /**
    * `GET /2/chat/media/{id}/{media_hash_key}`. Body is the encrypted blob.
    * `maxBytes` refuses a larger body before it is kept.
    */
