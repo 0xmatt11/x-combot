@@ -660,9 +660,9 @@ export class ChatPoller {
     // message on the first poll of this process. A stale database does not
     // replay the messages in between. Unset, the watermark is unchanged.
     if (watermark && process.env.X_COMBOT_SKIP_BACKLOG === "1" && !this.backlogSkipped.has(conversationId)) {
-      this.backlogSkipped.add(conversationId);
       const seed = await this.chat.pullNew(conversationId, undefined, this.maxResults);
       this.store.setWatermark(key, seed.newestId ?? "empty");
+      this.backlogSkipped.add(conversationId);
       log.info(
         `Skip-backlog: re-seeded Chat watermark for ${conversationId} from ${watermark} to ${seed.newestId ?? "empty"}; messages in between are not replayed.`,
       );

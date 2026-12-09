@@ -125,6 +125,8 @@ class TrackingHttp implements ChatHttp {
   memberRateLimitFor = new Set<string>();
   pages = new Map<string, RawChatEventsPage[]>();
   inboxIds: string[] = [];
+  /** One-shot 429s for getConversationEvents, keyed by conversation id. */
+  eventFailures = new Map<string, number>();
 
   async listConversations() {
     return { data: this.inboxIds.map((id) => ({ id, type: "group" })) };
@@ -132,6 +134,17 @@ class TrackingHttp implements ChatHttp {
 
   async getConversationEvents(conversationId: string): Promise<RawChatEventsPage> {
     this.eventGets.push(conversationId);
+    const failures = this.eventFailures.get(conversationId) ?? 0;
+    if (failures > 0) {
+      this.eventFailures.set(conversationId, failures - 1);
+      const error = new Error(`X API GET /2/chat/conversations/${conversationId}/events -> 429`) as Error & {
+        status: number;
+        retryAfterMs: number;
+      };
+      error.status = 429;
+      error.retryAfterMs = 1_000;
+      throw error;
+    }
     const queued = this.pages.get(conversationId);
     if (queued && queued.length > 0) return queued.shift()!;
     return { data: [] };
@@ -305,6 +318,31 @@ describe("ChatPoller skips conversations this account left", () => {
     } finally {
       delete process.env.X_COMBOT_SKIP_BACKLOG;
       logged.mockRestore();
+    }
+  });
+
+  it("retries skip-backlog after a failed seed instead of replaying the old watermark", async () => {
+    process.env.X_COMBOT_SKIP_BACKLOG = "1";
+    const logged = vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { http, store, poller } = setup();
+      store.setWatermark(`chat_events:${LIVE}`, "old-watermark");
+      http.eventFailures.set(LIVE, 1);
+      http.pages.set(LIVE, [{ data: [{ id: "newest-evt", sender_id: "alice-1", encoded_event: "blob" }] }]);
+      http.pages.set(DEAD, [{ data: [] }]);
+
+      await expect(poller.pollOnce()).rejects.toMatchObject({ status: 429 });
+      expect(store.getWatermark(`chat_events:${LIVE}`)).toBe("old-watermark");
+      expect(logged.mock.calls.some((call) => String(call[0]).includes("Skip-backlog"))).toBe(false);
+
+      await poller.pollOnce();
+      expect(store.getWatermark(`chat_events:${LIVE}`)).toBe("newest-evt");
+      expect(logged.mock.calls.some((call) => String(call[0]).includes("Skip-backlog"))).toBe(true);
+    } finally {
+      delete process.env.X_COMBOT_SKIP_BACKLOG;
+      vi.restoreAllMocks();
     }
   });
 
