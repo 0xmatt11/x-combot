@@ -129,6 +129,11 @@ export interface DefaultsConfig {
   activity?: ActivityConfig;
   boobs?: BoobsConfig;
   xp?: XpConfig;
+  /**
+   * Console, alerts, digests, and seasons. Tokens are not read from this block.
+   * Missing keys use the built-in safe defaults at startup.
+   */
+  ops?: Record<string, unknown>;
 }
 
 export type ActivityTransport = "stream" | "webhook" | "both";
@@ -161,6 +166,10 @@ export interface ConversationSettings {
   llm_context_mode?: LlmContextMode;
   llm_recent_messages?: number;
   xp_enabled?: boolean;
+  /** Group daily recap. Off unless an admin turns it on. */
+  digest_daily?: boolean;
+  /** Group weekly recap. Off unless an admin turns it on. */
+  digest_weekly?: boolean;
 }
 
 export interface ResolvedConversationConfig {

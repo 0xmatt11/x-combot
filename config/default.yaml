@@ -6,7 +6,7 @@ welcome:
   text: |
     Welcome @{username}!
     I'm Milady bot — I help run this chat.
-    I can show !rules, answer with !ask, summarize with !summarize, generate images and videos (!imagine / !video), speak a line (!voice), post fun photos when those commands are enabled, roast with !troll, and track XP (!xp / !top). Type !help.
+    I can show !rules, answer with !ask, summarize with !summarize or !catchup, generate images and videos (!imagine / !video), speak a line (!voice), post fun photos when those commands are enabled, roast with !troll, and track XP (!xp / !top). Type !help.
 
 # Posted when someone leaves or is removed. X reports both as the same event
 # (classic ParticipantsLeave, Chat groupChange membersRemoved — WASM nests
@@ -26,13 +26,15 @@ rules: |
 help_short: |
   !ask — ask the bot
   !rules — group rules
-  !summarize — recap this chat
+  !summarize / !catchup — recap this chat
+  !search / !quote — find or save a line
   Newer encryption — messages that failed to decrypt now show up
   !imagine — make an image
   !video — short video
   !voice — speak a line
   !troll @user — roast someone
   !xp / !top — level and leaderboard
+  !leaderboard / !halloffame — season board
   !games — game list
   !milady / !meow — a meme or a kitten
   !help all — every command (!commands)
@@ -49,7 +51,7 @@ help: |
   !obituary — short fake roast obituary. @user, a reply, or you
   !finalboss — a ridiculous video-game boss goes down
   !linkroast on — one short vulgar roast, 1 or 2 sentences, of any link or shared post, including Sent a post. No XP (!linkroast off). Skips links replied to the bot or aimed at the bot. One roast per message
-  !xp — your level. !top — leaderboard. Reply + or - on a message
+  !xp — your level. !top — lifetime leaderboard. !leaderboard — this month. !halloffame — past months. Reply + or - on a message
 
   Chat
   !rules — group rules
@@ -58,6 +60,10 @@ help: |
   Web search — the bot can search the web when a question needs newer public info
   Workers — a complex ask runs up to 5 in-bot workers at once. Extra work waits
   !summarize — recap this chat
+  !catchup — what you missed since you last spoke, or the last few hours. Same rate limit as !ask. Stored history only
+  !search <words> — messages in this chat
+  !whosaid <phrase> — who wrote that phrase in this chat
+  !quote — reply to a message to save it. !quotes lists the board
   Newer encrypted messages — messages sealed with the current X Chat encryption are read. A message that used to fail decrypt for that reason now shows up
   !analyze — ask about this chat
   Rate limit — if X Chat blocks !ask, !summarize, or !analyze, I say so and retry
@@ -93,6 +99,9 @@ admin_help: |
   Owner only
   !auth — exact !auth unlocks a new encrypted group
   !status — owner only (BOT_OWNER_ID), same gate as !auth. ADMIN_IDS and per-group admins are ignored. Health: uptime, public_keys backoff and last success, Imagine (browser or api, and whether image and video generation are on)
+  !ops — owner only. Same summary as the console screen: uptime, stream, disk, errors. No secrets
+  !backup — owner only. Runs the configured backup command and reports success or failure
+  !halloffame all — owner only. Past season winners in every group
 
   Moderation
   !warn @user [reason] — add a warning
@@ -109,6 +118,7 @@ admin_help: |
   !note [key] [text] — save or list notes
   !get <key> — read a note
   !settings — this chat's settings
+  !digest — daily or weekly recap for this group. Off until an admin turns it on. !digest on, !digest off, !digest daily on, !digest weekly off. Nothing posts until the bot-wide switch is on
   !set <key> <value> — change a setting. flood_max_messages 0 (or negative) disables flood; flood_window_ms 0 does too
   !admin add|remove @user — who can run these
   !admins — list admins
@@ -244,4 +254,38 @@ llm:
     API has no remove-participant endpoint. Do not invent X API capabilities.
     When using conversation context, stick to what appears in the thread.
     You are an X (Twitter) group DM bot. In any text a person will read, say this chat, a reply-thread, or X. Never write Telegram.
+
+# Console, alerts, digests, and seasons. Tokens are read from the environment only.
+# The status screen is a local terminal program. It does not open a port.
+# dashboard_http stays off. Turning it on also requires OPS_DASHBOARD_TOKEN,
+# and the listener binds to 127.0.0.1 only.
+ops:
+  timezone: America/New_York
+  dashboard_enabled: true
+  dashboard_refresh_ms: 5000
+  dashboard_http: false
+  dashboard_host: 127.0.0.1
+  dashboard_port: 8765
+  disk_used_percent: 85
+  summarize_enabled: true
+  summarize_max_messages: 40
+  summarize_max_chars: 6000
+  catchup_hours: 12
+  search_enabled: true
+  search_limit: 5
+  quotes_enabled: true
+  quote_list_limit: 8
+  watchdog_enabled: true
+  watchdog_quiet_ms: 1200000
+  watchdog_grace_ms: 180000
+  watchdog_exit_code: 76
+  backup_command: /usr/local/sbin/xcombot-backup.sh
+  backup_timeout_ms: 120000
+  digest_enabled: false
+  digest_daily_hour: 8
+  digest_weekly_weekday: 1
+  digest_weekly_hour: 9
+  digest_telegram: false
+  seasons_enabled: true
+  season_reset: soft
 

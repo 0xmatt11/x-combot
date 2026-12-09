@@ -299,7 +299,7 @@ describe("parseCommand", () => {
     });
     expect(parseCommand("!top")).toEqual({ name: "top" });
     expect(parseCommand("/toplvl")).toEqual({ name: "top" });
-    expect(parseCommand("!leaderboard")).toEqual({ name: "top" });
+    expect(parseCommand("!leaderboard")).toEqual({ name: "leaderboard" });
     expect(parseUnknownBang("!xp")).toBeUndefined();
     expect(parseUnknownBang("!top")).toBeUndefined();
   });

@@ -1,0 +1,25 @@
+# Local console status screen. Does not listen on a network port.
+# Edit WorkingDirectory and ExecStart to the install path.
+# Set User= to the account that runs the bot.
+# Switch back to the log tail with X_COMBOT_TTY_MODE=log (or the console unit).
+
+[Unit]
+Description=x-combot local console status screen
+After=x-combot.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/x-combot
+Environment=X_COMBOT_TTY_MODE=dashboard
+ExecStart=/opt/x-combot/scripts/tty1.sh
+Restart=always
+RestartSec=2
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+[Install]
+WantedBy=multi-user.target

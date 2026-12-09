@@ -26,6 +26,16 @@ export type ParsedCommand =
   | { name: "admins" }
   | { name: "ask"; prompt: string }
   | { name: "summarize"; prompt?: string }
+  | { name: "catchup"; hours?: number }
+  | { name: "search"; query?: string }
+  | { name: "whosaid"; phrase?: string }
+  | { name: "quote" }
+  | { name: "quotes" }
+  | { name: "leaderboard"; scope?: string }
+  | { name: "halloffame"; scope?: string }
+  | { name: "ops" }
+  | { name: "backup" }
+  | { name: "digest"; args?: string }
   | { name: "analyze"; prompt?: string }
   | { name: "boobs"; extra?: string }
   | { name: "ass"; extra?: string }
@@ -113,6 +123,17 @@ const KNOWN_COMMAND_NAMES = new Set([
   "ask",
   "summarize",
   "summary",
+  "catchup",
+  "catchmeup",
+  "search",
+  "whosaid",
+  "quote",
+  "quotes",
+  "ops",
+  "backup",
+  "digest",
+  "halloffame",
+  "hof",
   "analyze",
   "boobs",
   "ass",
@@ -382,8 +403,32 @@ export function parseCommand(text: string | undefined | null): ParsedCommand | u
     case "ask":
       return { name: "ask", prompt: rest };
     case "summarize":
-    case "summary":
+    case "summary": {
+      if (/^(me|catchup|catch-up)$/i.test(rest)) return { name: "catchup" };
       return rest ? { name: "summarize", prompt: rest } : { name: "summarize" };
+    }
+    case "catchup":
+    case "catchmeup": {
+      const hours = Number(rest);
+      if (rest && Number.isFinite(hours) && hours > 0 && hours <= 168) {
+        return { name: "catchup", hours };
+      }
+      return { name: "catchup" };
+    }
+    case "search":
+      return rest ? { name: "search", query: rest } : { name: "search" };
+    case "whosaid":
+      return rest ? { name: "whosaid", phrase: rest } : { name: "whosaid" };
+    case "quote":
+      return { name: "quote" };
+    case "quotes":
+      return { name: "quotes" };
+    case "ops":
+      return { name: "ops" };
+    case "backup":
+      return { name: "backup" };
+    case "digest":
+      return rest ? { name: "digest", args: rest } : { name: "digest" };
     case "analyze":
       return rest ? { name: "analyze", prompt: rest } : { name: "analyze" };
     case "boobs":
@@ -426,8 +471,12 @@ export function parseCommand(text: string | undefined | null): ParsedCommand | u
     }
     case "top":
     case "toplvl":
-    case "leaderboard":
       return { name: "top" };
+    case "leaderboard":
+      return rest ? { name: "leaderboard", scope: rest } : { name: "leaderboard" };
+    case "halloffame":
+    case "hof":
+      return rest ? { name: "halloffame", scope: rest } : { name: "halloffame" };
     case "dice":
       return rest ? { name: "dice", notation: rest } : { name: "dice" };
     case "rps":

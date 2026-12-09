@@ -532,7 +532,7 @@ describe("grow switches and commands", () => {
     expect(parseCommand("!loan")).toEqual({ name: "loan", confirm: false });
     expect(parseCommand("!borrow yes")).toEqual({ name: "loan", confirm: true });
     expect(parseCommand("!top")).toEqual({ name: "top" });
-    expect(parseCommand("!leaderboard")).toEqual({ name: "top" });
+    expect(parseCommand("!leaderboard")).toEqual({ name: "leaderboard" });
     expect(parseCommand("!rank")).toEqual({ name: "xp" });
     expect(parseCommand("!duel attack")).toEqual({ name: "duel", args: "attack" });
     expect(parseCommand("!hit")).toEqual({ name: "hit", args: "" });

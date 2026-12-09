@@ -1,0 +1,27 @@
+# Previous tty1 behavior: follow the bot log. No network port.
+# Edit WorkingDirectory and ExecStart to the install path.
+# To switch back from the status screen:
+#   systemctl disable --now x-combot-dashboard.service
+#   systemctl enable --now x-combot-console.service
+# Or keep one unit and set X_COMBOT_TTY_MODE=log.
+
+[Unit]
+Description=x-combot local console log tail
+After=x-combot.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/x-combot
+Environment=X_COMBOT_TTY_MODE=log
+ExecStart=/opt/x-combot/scripts/tty1.sh
+Restart=always
+RestartSec=2
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+[Install]
+WantedBy=multi-user.target
