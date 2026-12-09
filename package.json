@@ -1,6 +1,6 @@
 {
   "name": "x-combot",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "ComBot-style moderation for X group DMs and encrypted X Chat groups",
   "type": "module",
   "engines": {
@@ -10,6 +10,7 @@
     "start": "tsx src/index.ts",
     "dev": "tsx watch src/index.ts",
     "test": "vitest run",
+    "typecheck": "tsc --noEmit",
     "oauth": "tsx scripts/oauth.ts",
     "chat:register": "tsx scripts/chat-register.ts",
     "chat:rotate": "tsx scripts/chat-rotate.ts",

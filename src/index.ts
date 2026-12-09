@@ -83,13 +83,19 @@ import {
   REFRESH_SHUTDOWN_WAIT_MS,
 } from "./x/live-client.js";
 import { RoutedXClient } from "./x/routed-client.js";
-import { alertsConfigured, DASHBOARD_TOKEN_MIN, resolveOps } from "./ops/config.js";
+import { DASHBOARD_TOKEN_MIN, resolveOps } from "./ops/config.js";
 import { OpsActivity } from "./ops/activity.js";
 import { createTelegramSender } from "./ops/telegram.js";
 import { OpsAlerts } from "./ops/alerts.js";
 import { recoveryPathBeside, startOpsRuntime, statusPathBeside } from "./ops/runtime.js";
 import { Seasons } from "./ops/seasons.js";
 import { takeRecoveryMarker } from "./ops/watchdog.js";
+import { controlPaths, resolveControlConfig } from "./ops/control/config.js";
+import { QuietHours } from "./ops/control/quiet.js";
+import { AlertGate, wrapAlertSender } from "./ops/control/policy.js";
+import { createFanoutSender } from "./ops/control/sender.js";
+import { startTelegramControl } from "./ops/control/start.js";
+import { reauthMarkerPath } from "./x/token-file.js";
 
 installProcessGuards();
 
@@ -121,10 +127,31 @@ async function main(): Promise<void> {
   const opsConfig = resolveOps(defaults.ops, process.env, {
     statusPath: statusPathBeside(env.databasePath),
   });
+  const paths = controlPaths(env.databasePath);
+  const controlConfig = resolveControlConfig(process.env, {
+    root: process.cwd(),
+    timezone: opsConfig.timezone,
+    dedupeMs: opsConfig.alertDedupeMs,
+    logPath: opsConfig.logPath,
+    imagineTogglePath: defaultImagineTogglePath(env.databasePath),
+    ...paths,
+  });
+  const quietHours = new QuietHours(
+    store.db,
+    controlConfig.timezone,
+    controlConfig.morningHour,
+    controlConfig.quietStart !== undefined && controlConfig.quietEnd !== undefined
+      ? { start: controlConfig.quietStart, end: controlConfig.quietEnd }
+      : undefined,
+  );
+  const alertGate = new AlertGate(quietHours, opsConfig.alertDedupeMs, () => Date.now());
+  const rawAlerts =
+    controlConfig.enabled && controlConfig.token
+      ? createFanoutSender(controlConfig.token, controlConfig.allowedUserIds)
+      : createTelegramSender({ token: opsConfig.telegramToken, chatId: opsConfig.telegramChatId });
+  const alertSender = wrapAlertSender(rawAlerts, alertGate);
   const opsActivity = new OpsActivity();
-  const opsAlerts = new OpsAlerts(
-    createTelegramSender({ token: opsConfig.telegramToken, chatId: opsConfig.telegramChatId }),
-    {
+  const opsAlerts = new OpsAlerts(alertSender, {
       dedupeMs: opsConfig.alertDedupeMs,
       errorThreshold: opsConfig.alertErrorThreshold,
       errorWindowMs: opsConfig.alertErrorWindowMs,
@@ -637,6 +664,7 @@ async function main(): Promise<void> {
   );
   let hangWatch: { stop(): void } | undefined;
   let opsRuntime: { stop(): void } | undefined;
+  let controlPanel: { stop(): void } | undefined;
   let stopRequested = false;
   const shutdown = (code: number) => {
     if (stopRequested) return;
@@ -644,6 +672,7 @@ async function main(): Promise<void> {
     markProcessShuttingDown();
     client.beginShutdown();
     log.info("Shutting down");
+    controlPanel?.stop();
     opsRuntime?.stop();
     hangWatch?.stop();
     streamSupervisor?.stop();
@@ -719,6 +748,38 @@ async function main(): Promise<void> {
     },
     exit: (code) => shutdown(code),
   });
+  controlPanel = startTelegramControl({
+    config: controlConfig,
+    sender: rawAlerts,
+    gate: alertGate,
+    quiet: quietHours,
+    fetchImpl: fetch,
+    context: {
+      config: controlConfig,
+      env: process.env,
+      store,
+      quiet: quietHours,
+      activity: opsActivity,
+      startedAtMs: health.startedAtMs,
+      streamLabel: () => opsStream,
+      tokenExpiresAt: () => client.tokenExpiresAtMs(),
+      reauthNeeded: () => fs.existsSync(reauthMarkerPath(env.tokenPath)),
+      keys: () => chatService?.publicKeyHealth(),
+      authorized: (conversationId) => store.isChatAuthorized(conversationId),
+      sendGroup: (conversationId, text, caption) => xClient.sendMessage(conversationId, text, caption),
+      exit: (code) => shutdown(code),
+      seasonsEnabled: opsConfig.seasonsEnabled,
+      seasonReset: opsConfig.seasonReset,
+      backupCommand: opsConfig.backupCommand,
+      backupTimeoutMs: opsConfig.backupTimeoutMs,
+      diskPath: path.dirname(env.databasePath),
+      profileConfigured: Boolean(env.imagineChromeProfile),
+      cdpConfigured: Boolean(env.imagineBrowserCdpUrl),
+      onBackupFailed: () => {
+        void opsAlerts.backupFailed();
+      },
+    },
+  });
   const pageOn =
     opsConfig.dashboardHttp &&
     Boolean(opsConfig.dashboardToken) &&
@@ -728,7 +789,13 @@ async function main(): Promise<void> {
       ? "Status page is bound to localhost and requires a token."
       : "Status page is off. The console screen reads a local file and does not listen.",
   );
-  log.info(alertsConfigured(opsConfig) ? "Operator alerts are on." : "Operator alerts are off.");
+  log.info(
+    alertSender.enabled
+      ? controlConfig.enabled
+        ? "Operator alerts use the control bot."
+        : "Operator alerts are on."
+      : "Operator alerts are off.",
+  );
   if (!resumedFromHeal) void opsAlerts.startup();
 
   process.on("SIGINT", () => shutdown(0));

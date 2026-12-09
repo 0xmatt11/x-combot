@@ -1,0 +1,68 @@
+# Telegram control panel
+
+Private menu for the owner. It does not listen on a port. It long-polls the Telegram Bot API (`getUpdates`) over outbound HTTPS. A webhook is not registered.
+
+The panel is off when `TELEGRAM_CONTROL_BOT_TOKEN` is unset. Alerts then use `TELEGRAM_ALERT_BOT_TOKEN` and `TELEGRAM_ALERT_CHAT_ID` if both are set. When the control token is set, alerts go to the allowed users through that bot.
+
+Do not commit tokens, numeric ids, or hostnames. Put them only in the environment. `.env.example` has placeholders.
+
+## BotFather
+
+1. Open `@BotFather` in Telegram and create a bot. Copy the token into `TELEGRAM_CONTROL_BOT_TOKEN`.
+2. Message that bot in a private chat and send `/start`.
+3. Set `TELEGRAM_CONTROL_ALLOWED_USER_IDS` to the numeric user id (or several, comma-separated). A username is rejected.
+4. Start x-combot. `/start` and `/menu` open the menu. `/help` explains it.
+
+Only a private chat from an allowed id is operated. Another private chat gets one refusal and is then ignored. Messages in groups are ignored.
+
+One process holds the control lock. A second poller stops instead of running beside the first.
+
+## Menu
+
+Status, pending updates and open pull requests, the `!request` queue, release notes, groups, broadcast, host status, backups, logs, image and video switches, quiet hours, updates, and a link to a separate bot when `HERMES_TELEGRAM_USERNAME` is set. Each screen has a Back button. Button payloads are random ids stored in the process. They are not the command text.
+
+Restart, update, rollback, kick, ban, broadcast, season reset, and hard reset ask for a confirm button. It expires after 60 seconds and works once.
+
+Kick and ban are local soft-mutes. X has no remove-member call. Restart exits `77` so the supervisor starts the bot again, or asks the updater's service helper to stop and start the unit when that helper is installed and the unit is active. The host is not rebooted.
+
+## Updates and announcements
+
+If `scripts/xcombot-update.ts` (or `src/update/requests.ts`) is on disk, update and rollback write a JSON file in the updater's `requests` directory. Pause, resume, and announcement on/off edit that updater's state file. The public preview is the `### Public` list under `## Unreleased` in `CHANGELOG.md`. Approve turns announcements on. The updater posts after a healthy update. Edit replaces the preview with the next message you send.
+
+If those files are not installed, the same buttons say `Updater not installed` and do not write a request.
+
+## Alerts
+
+Sent automatically, and not again inside `OPS_ALERT_DEDUPE_MS`:
+
+- No events for `OPS_ALERT_NO_EVENT_MINUTES` (default 20).
+- `public_keys` failures.
+- X re-auth needed (exit 75).
+- Update applied, rolled back, or failed (when the updater state file has a new history row).
+- Backup failure.
+- Low disk.
+- A new line in the notice file (`OPS_NOTICE_PATH`, default `data/ops-notice` beside the database). The host writes that line. A reboot is not performed by the bot.
+- Repeated errors.
+- Watchdog self-heal, before exit 76.
+
+Quiet hours (`OPS_QUIET_START_HOUR` / `OPS_QUIET_END_HOUR`, or the menu) send only critical alerts: re-auth, backup failure, low disk, `public_keys` failures, a failed update, the reboot notice, and watchdog self-heal. Mute silences every alert for 1 hour, 4 hours, or until the next morning-report hour.
+
+The morning report runs at `OPS_MORNING_REPORT_HOUR` in `OPS_TIMEZONE` (default 8). It includes uptime, messages, errors, new members, open requests, and the version. It is skipped while alerts are muted.
+
+## Groups, logs, and the host
+
+Groups come from stored chat history. Mute, kick, and ban apply to a recent member. Digest, the season board, and recent joins are on the same screen.
+
+Broadcast asks for the text, then a confirm, then posts to one group or to the groups the bot already knows.
+
+`OPS_SECURITY_STATUS_COMMAND` is an optional program and arguments with no shell. Unset, the panel reads disk, load, memory, and temperature from the local system. Logs are the last 50 redacted lines, or a word search. When the dashboard unit is installed, Logs can switch the console between the status screen and the log. Tokens are removed with the same redaction as the status board.
+
+Backups show the newest file in `OPS_BACKUP_DIR` (name, size, time) and can run `OPS_BACKUP_COMMAND`.
+
+Image and video switches write `data/imagine-toggle.json`. The panel does not open a browser and does not call the billed image API. It only reports whether a Chrome profile or debugging URL is configured.
+
+The console mode file is `data/console-mode` (`dashboard` or `log`). `scripts/tty1.sh` reads it on the next start when the dashboard unit is installed. The path can be moved with `X_COMBOT_TTY_MODE_FILE`.
+
+## Requests
+
+`!request` rows are listed with Build, Later, and Reject. The choice is stored in SQLite. Shipped, on a row already marked Build, posts a mention in that group when the requester has an `@handle`, using the same mention helper as the notification queue.

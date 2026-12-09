@@ -180,6 +180,15 @@ export class Seasons {
     return `Season ${season} (all groups)\n${rows.map((row, index) => formatScore(index + 1, row, true)).join("\n")}`;
   }
 
+  /** Archive the current month and clear its board. Hard also zeros lifetime XP and grow length. */
+  manualReset(nowMs: number, mode: "soft" | "hard"): { season: string; archived: number } {
+    const season = this.currentKey(nowMs);
+    const archived = this.archiveSeason(season, nowMs);
+    this.db.prepare("DELETE FROM ops_season_scores WHERE season = ?").run(season);
+    if (mode === "hard") this.hardReset();
+    return { season, archived };
+  }
+
   formatHall(conversationId: string | undefined, limit: number, crossGroup: boolean): string {
     const rows = this.hall(conversationId, limit);
     if (rows.length === 0) return "Hall of fame is empty.";

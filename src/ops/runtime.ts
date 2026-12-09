@@ -91,6 +91,7 @@ export async function startOpsRuntime(input: {
       reconnect: input.reconnect,
       writeRecovery: () => writeRecoveryMarker(input.recoveryPath, Date.now()),
       exit: input.exit,
+      onSelfHeal: () => input.alerts.selfHeal(),
     });
   });
   every(15_000, async () => {

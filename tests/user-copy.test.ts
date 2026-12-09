@@ -167,7 +167,8 @@ describe("chat copy", () => {
   it("keeps help, command docs, and known replies free of that name", () => {
     const loaded = loadDefaults("config/default.yaml");
     const surfaces: Array<[string, string]> = [
-      ["readme", fs.readFileSync("README.md", "utf8")],
+      // The owner menu section names that transport on purpose. Chat copy still must not.
+      ["readme", fs.readFileSync("README.md", "utf8").replace(/### Telegram control panel[\s\S]*?(?=\n### )/g, "")],
       ["help", loaded.help],
       ["help_short", loaded.help_short ?? ""],
       ["admin_help", loaded.admin_help ?? ""],

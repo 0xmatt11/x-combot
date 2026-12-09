@@ -19,6 +19,6 @@ Log lines use the system timezone unless `LOG_TZ` is set. The stamp includes a n
 
 `CHAT_MEDIA_BACKFILL_DECRYPT_ATTEMPTS` (default 5) is how many undecrypted catch-up pages one chat gets before those files are left alone.
 
-Exit 75 is an expired X login. The supervisor waits instead of restarting. Exit 76 is a self-heal request. Exit 90 is an unhandled rejection. Exit 91 is an uncaught exception. The supervisor restarts 76, 90, 91, and any other non-zero code.
+Exit 75 is an expired X login. The supervisor waits instead of restarting. Exit 76 is a self-heal request. Exit 77 is an operator restart from the Telegram control panel. Exit 90 is an unhandled rejection. Exit 91 is an uncaught exception. The supervisor restarts 76, 77, 90, 91, and any other non-zero code. The control panel is documented in [Telegram control panel](telegram-control.md).
 
 `scripts/ensure-deps.sh` reinstalls only when `tsx` is missing or an installed package version differs from `package-lock.json`. If the npm registry is unreachable and `tsx` already runs, the bot still starts.

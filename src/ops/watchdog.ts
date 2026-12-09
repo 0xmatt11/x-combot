@@ -56,6 +56,8 @@ export async function selfHealTick(
     reconnect: () => void;
     writeRecovery: () => void;
     exit: (code: number) => void;
+    /** Sent before the process exits. Optional so older callers stay valid. */
+    onSelfHeal?: () => Promise<void>;
   },
 ): Promise<HealAction> {
   const now = deps.now();
@@ -77,6 +79,13 @@ export async function selfHealTick(
     return "reconnect";
   }
   if (decision.action === "exit") {
+    if (deps.onSelfHeal) {
+      try {
+        await deps.onSelfHeal();
+      } catch {
+        // Still exit. The supervisor starts the next process.
+      }
+    }
     deps.writeRecovery();
     deps.exit(deps.exitCode);
     return "exit";
