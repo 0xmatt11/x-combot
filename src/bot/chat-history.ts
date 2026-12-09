@@ -690,7 +690,9 @@ export class ChatHistory {
 
   /**
    * A chat that still has a media marker and no media row, whose transcript
-   * walk is finished, and that has not started an attachment catch-up.
+   * walk is finished. A finished attachment catch-up is included so a later
+   * gap, such as messages stored while backup was off, can start again.
+   * `no_hash` and `unavailable` rows are media rows, so they do not match.
    */
   nextUnresolvedMediaConversation(): string | undefined {
     if (!this.enabled || !mediaTable(this.db) || !mediaBackfillTable(this.db)) return undefined;
@@ -705,7 +707,7 @@ export class ChatHistory {
            )
            AND NOT EXISTS (
              SELECT 1 FROM chat_media_backfill b
-             WHERE b.conversation_id = m.conversation_id
+             WHERE b.conversation_id = m.conversation_id AND b.done = 0
            )
            AND NOT EXISTS (
              SELECT 1 FROM chat_history_backfill h
@@ -717,6 +719,22 @@ export class ChatHistory {
       )
       .get() as { conversation_id: string } | undefined;
     return row?.conversation_id;
+  }
+
+  /**
+   * Start an attachment catch-up, or clear a finished cursor when new gaps exist.
+   * An in-progress row keeps its cursor.
+   */
+  reopenMediaBackfill(conversationId: string, nowIso = new Date().toISOString()): void {
+    this.ensureMediaBackfill(conversationId, nowIso);
+    if (!mediaBackfillTable(this.db)) return;
+    this.db
+      .prepare(
+        `UPDATE chat_media_backfill
+         SET done = 0, cursor = NULL, updated_at = ?
+         WHERE conversation_id = ? AND done = 1`,
+      )
+      .run(nowIso, conversationId);
   }
 
   saveMediaBackfillPage(input: {

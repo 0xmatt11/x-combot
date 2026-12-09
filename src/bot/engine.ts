@@ -5738,6 +5738,10 @@ export class ModerationEngine {
    * be read from X. Returns true when a page was requested.
    * Skips a chat whose transcript walk is not finished. Also skips while a
    * 429/402 history backoff is active, and while a media download is paused.
+   * Message creates are queued for download. Edits and deletes are not applied,
+   * so an older edit cannot replace the stored transcript. A page that did not
+   * fully decrypt keeps the cursor and is tried again. A finished walk starts
+   * again when a new marker has no media row.
    * Never called from command handling.
    */
   async backfillChatMedia(nowMs = Date.now()): Promise<boolean> {
@@ -5750,11 +5754,11 @@ export class ModerationEngine {
     if (!next) {
       const conversationId = this.chatHistory.nextUnresolvedMediaConversation();
       if (!conversationId) return false;
-      this.chatHistory.ensureMediaBackfill(conversationId);
+      this.chatHistory.reopenMediaBackfill(conversationId);
       next = this.chatHistory.nextMediaBackfill();
       if (!next) return false;
     }
-    let page: { events: DmEvent[]; nextToken?: string };
+    let page: { events: DmEvent[]; nextToken?: string; decryptIncomplete?: boolean };
     try {
       page = await this.client.listConversationDmEvents({
         conversationId: next.conversationId,
@@ -5778,10 +5782,17 @@ export class ModerationEngine {
     let queued = 0;
     let noHash = 0;
     for (const event of page.events) {
-      this.chatHistory.observe(event);
+      if (event.eventType !== "MessageCreate") continue;
       const noted = this.queueChatMedia(event);
       queued += noted.queued;
       if (noted.noHash) noHash += 1;
+    }
+    if (page.decryptIncomplete) {
+      this.chatHistory.touchMediaBackfill(next.conversationId);
+      log.warn(
+        `Chat media backfill left a page undecrypted conversation=${next.conversationId} pages=${next.pages} queued=${queued} remaining=${this.chatHistory.remainingMediaMessages(next.conversationId)}`,
+      );
+      return true;
     }
     const finished = !page.nextToken;
     const unavailable = finished ? this.chatHistory.markUnresolvedMediaUnavailable(next.conversationId) : 0;

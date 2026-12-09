@@ -650,6 +650,27 @@ describe("Chat transport into the moderation engine", () => {
     return { store, http, cipher, service, dm, poller };
   }
 
+  it("reports decryptIncomplete when one events-list ciphertext fails", async () => {
+    const { http, service } = setup();
+    http.pages.push({
+      data: [
+        { id: "evt-ok", sender_id: "alice-1", encoded_event: "b64-old" },
+        { id: "evt-locked", sender_id: "alice-1", encoded_event: "b64-missing" },
+      ],
+    });
+    const incomplete = await service.listHistory({ conversationId: GROUP });
+    expect(incomplete.decryptIncomplete).toBe(true);
+    expect(incomplete.events.map((event) => event.id)).toContain("evt-ok");
+    expect(incomplete.events.map((event) => event.id)).not.toContain("evt-locked");
+
+    http.pages.push({
+      data: [{ id: "evt-ok", sender_id: "alice-1", encoded_event: "b64-old" }],
+    });
+    const complete = await service.listHistory({ conversationId: GROUP });
+    expect(complete.decryptIncomplete).toBeUndefined();
+    expect(complete.events.map((event) => event.id)).toEqual(["evt-ok"]);
+  });
+
   it("seeds a watermark without replaying, then answers !help through Chat send", async () => {
     const { http, cipher, dm, poller } = setup();
     http.pages.push({

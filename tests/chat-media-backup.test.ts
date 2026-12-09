@@ -1113,6 +1113,176 @@ describe("older chat media backfill", () => {
     store.close();
   });
 
+  it("does not replay a stale edit over the stored transcript", async () => {
+    const dir = tempDir();
+    const store = new Store(path.join(dir, "bot.sqlite"));
+    const history = createChatHistory(store.db);
+    history.observe({
+      ...marker("edited", "image", "2026-09-01T00:00:00.000Z"),
+      sequenceId: "seq-edited",
+      text: "older line",
+    });
+    history.observe({
+      id: "edit-live",
+      eventType: "MessageEdit",
+      conversationId: GROUP,
+      participantIds: [],
+      participants: [],
+      mentions: [],
+      targetSequenceId: "seq-edited",
+      text: "current line",
+      createdAt: "2026-09-02T00:00:00.000Z",
+    });
+    finishTranscript(store);
+    expect(history.listMessages(GROUP)[0]?.text).toBe("current line");
+    const client = new MockXClient();
+    client.listConversationDmEvents = async (params) => {
+      client.conversationListCalls.push({
+        conversationId: params.conversationId,
+        maxResults: params.maxResults,
+      });
+      return {
+        events: [
+          {
+            id: "edit-stale",
+            eventType: "MessageEdit",
+            conversationId: GROUP,
+            participantIds: [],
+            participants: [],
+            mentions: [],
+            targetSequenceId: "seq-edited",
+            text: "older line",
+            createdAt: "2026-09-01T01:00:00.000Z",
+          },
+          {
+            ...marker("edited", "image", "2026-09-01T00:00:00.000Z"),
+            sequenceId: "seq-edited",
+            text: "older line",
+            mediaFiles: [imageFile({ mediaHashKey: "edit-hash", filename: "photo.png" })],
+          },
+        ],
+        nextToken: undefined,
+      };
+    };
+    const backup = createChatMediaBackup({
+      rootDir: path.join(dir, "chat-media"),
+      cwd: dir,
+      download: async () => new Uint8Array([1, 2]),
+      decrypt: () => new Uint8Array([1, 2]),
+      hasKey: () => true,
+    });
+    const engine = new ModerationEngine(store, client, runtime(), undefined, { chatMediaBackup: backup });
+    expect(await engine.backfillChatMedia()).toBe(true);
+    await backup.drain();
+    expect(history.listMessages(GROUP).map((row) => row.text)).toEqual(["current line"]);
+    expect(history.mediaRecorded(GROUP, "edited", 1)).toBe(true);
+    store.close();
+  });
+
+  it("keeps an undecrypted attachment retryable instead of marking it unavailable", async () => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dir = tempDir();
+    const store = new Store(path.join(dir, "bot.sqlite"));
+    const history = createChatHistory(store.db);
+    history.observe(marker("seen", "image", "2026-10-01T00:00:00.000Z"));
+    history.observe(marker("locked", "video", "2026-10-02T00:00:00.000Z"));
+    finishTranscript(store);
+    const client = new MockXClient();
+    let pass = 0;
+    client.listConversationDmEvents = async (params) => {
+      client.conversationListCalls.push({
+        conversationId: params.conversationId,
+        maxResults: params.maxResults,
+      });
+      pass += 1;
+      if (pass === 1) {
+        return {
+          events: [
+            {
+              ...marker("seen", "image", "2026-10-01T00:00:00.000Z"),
+              mediaFiles: [imageFile({ mediaHashKey: "seen-hash" })],
+            },
+          ],
+          nextToken: undefined,
+          decryptIncomplete: true,
+        };
+      }
+      return {
+        events: [
+          {
+            ...marker("seen", "image", "2026-10-01T00:00:00.000Z"),
+            mediaFiles: [imageFile({ mediaHashKey: "seen-hash" })],
+          },
+        ],
+        nextToken: undefined,
+      };
+    };
+    const backup = createChatMediaBackup({
+      rootDir: path.join(dir, "chat-media"),
+      cwd: dir,
+      download: async () => new Uint8Array([4]),
+      decrypt: () => new Uint8Array([4]),
+      hasKey: () => true,
+    });
+    const engine = new ModerationEngine(store, client, runtime(), undefined, { chatMediaBackup: backup });
+    expect(await engine.backfillChatMedia()).toBe(true);
+    await backup.drain();
+    expect(history.mediaRecorded(GROUP, "seen", 1)).toBe(true);
+    expect(history.mediaStatus(GROUP, "locked", 1)).toBe("none");
+    expect(history.mediaBackfillOf(GROUP)).toMatchObject({ done: false, cursor: null, pages: 0 });
+    expect(logged()).toContain("left a page undecrypted");
+
+    expect(await engine.backfillChatMedia()).toBe(true);
+    await backup.drain();
+    expect(history.mediaStatus(GROUP, "locked", 1)).toBe("unavailable");
+    expect(history.mediaBackfillOf(GROUP)?.done).toBe(true);
+    expect(await engine.backfillChatMedia()).toBe(false);
+    store.close();
+  });
+
+  it("reopens a finished catch-up for a new marker and does not loop on no_hash", async () => {
+    const dir = tempDir();
+    const store = new Store(path.join(dir, "bot.sqlite"));
+    const history = createChatHistory(store.db);
+    history.observe(marker("legacy", "image", "2026-08-01T00:00:00.000Z"));
+    finishTranscript(store);
+    const client = new MockXClient();
+    client.listConversationDmEvents = async (params) => {
+      client.conversationListCalls.push({
+        conversationId: params.conversationId,
+        maxResults: params.maxResults,
+      });
+      const id = client.conversationListCalls.length === 1 ? "legacy" : "later";
+      return {
+        events: [marker(id, "image", id === "legacy" ? "2026-08-01T00:00:00.000Z" : "2026-12-01T00:00:00.000Z")],
+        nextToken: undefined,
+      };
+    };
+    const backup = createChatMediaBackup({
+      rootDir: path.join(dir, "chat-media"),
+      cwd: dir,
+      download: async () => new Uint8Array([1]),
+      decrypt: () => new Uint8Array([1]),
+      hasKey: () => true,
+    });
+    const engine = new ModerationEngine(store, client, runtime(), undefined, { chatMediaBackup: backup });
+    expect(await engine.backfillChatMedia()).toBe(true);
+    expect(history.mediaStatus(GROUP, "legacy", 1)).toBe("no_hash");
+    expect(history.mediaBackfillOf(GROUP)?.done).toBe(true);
+    expect(await engine.backfillChatMedia()).toBe(false);
+    expect(client.conversationListCalls).toHaveLength(1);
+
+    history.observe(marker("later", "video", "2026-12-01T00:00:00.000Z"));
+    finishTranscript(store);
+    expect(await engine.backfillChatMedia()).toBe(true);
+    expect(history.mediaStatus(GROUP, "later", 1)).toBe("no_hash");
+    expect(history.mediaBackfillOf(GROUP)?.done).toBe(true);
+    expect(client.conversationListCalls).toHaveLength(2);
+    expect(await engine.backfillChatMedia()).toBe(false);
+    expect(client.conversationListCalls).toHaveLength(2);
+    store.close();
+  });
+
   it("documents the catch-up in !help and the README", () => {
     const help = loadDefaults("config/default.yaml").help;
     expect(help).toContain("including ones from before saving was turned on");
@@ -1122,5 +1292,7 @@ describe("older chat media backfill", () => {
     expect(readme).toContain("no_hash");
     expect(readme).toContain("unavailable");
     expect(readme).toContain("once the transcript walk has nothing left to fetch");
+    expect(readme).toContain("did not fully decrypt");
+    expect(readme).toContain("do not start another walk");
   });
 });

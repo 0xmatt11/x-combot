@@ -30,7 +30,7 @@ export interface XClient {
     conversationId: string;
     maxResults?: number;
     paginationToken?: string;
-  }): Promise<{ events: DmEvent[]; nextToken?: string }>;
+  }): Promise<{ events: DmEvent[]; nextToken?: string; decryptIncomplete?: boolean }>;
   sendMessage(
     conversationId: string,
     text: string,
