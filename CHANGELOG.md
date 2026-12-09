@@ -15,6 +15,12 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 
 ### Internal
 
+## v1.1.2 - 2026-12-09
+
+### Internal
+
+- Update checks finish on a small host. A failed check keeps its output in the updater state directory, and alerts stay short. An npm cache in the checkout no longer blocks an update.
+
 ## v1.1.1 - 2026-12-09
 
 ### Internal

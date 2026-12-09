@@ -8,7 +8,7 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-describe("live bot pid matching", () => {
+describe("live bot pid matching", { timeout: 20_000 }, () => {
   const children: ChildProcess[] = [];
   const dirs: string[] = [];
 
@@ -65,7 +65,7 @@ describe("live bot pid matching", () => {
     const pids = await listed(root);
     expect(pids).toContain(String(bot.pid));
     expect(pids).not.toContain(String(decoy.pid));
-  });
+  }, 20_000);
 
   it("still sees two real copies, and can exclude one pid", async () => {
     const { root, index } = repo();
@@ -78,5 +78,5 @@ describe("live bot pid matching", () => {
     const rest = await listed(root, String(first.pid));
     expect(rest).not.toContain(String(first.pid));
     expect(rest).toContain(String(second.pid));
-  });
+  }, 20_000);
 });

@@ -29,13 +29,17 @@ live_bot_pids() {
     pid="${cmdfile#/proc/}"
     pid="${pid%/cmdline}"
     [[ -n "${skip[$pid]:-}" ]] && continue
-    comm="$(tr -d '\0' <"/proc/${pid}/comm" 2>/dev/null || true)"
+    # Stay in this shell. Forking tr and basename once per pid is too slow here.
+    # /proc/PID/comm is the name plus a newline, not a NUL.
+    comm=""
+    { IFS= read -r -d "" comm <"/proc/${pid}/comm"; } 2>/dev/null || true
+    comm="${comm%$'\n'}"
     case "$comm" in
       ssh|sshd|bash|sh|dash|zsh|ksh|ash|sudo|su|login|systemd) continue ;;
     esac
     mapfile -d '' args <"$cmdfile" || true
     [[ ${#args[@]} -gt 0 ]] || continue
-    base="$(basename "${args[0]}")"
+    base="${args[0]##*/}"
     case "$base" in
       node|nodejs|tsx) ;;
       *) continue ;;

@@ -14,7 +14,7 @@ A timer outside the bot process checks the public GitHub branch over HTTPS every
 
 The check fetches the branch tip and refuses the update unless that tip matches the public branch and is a fast-forward of the deployed commit. An owner can set an explicit override on the host when a history rewrite is intentional. The default is to refuse.
 
-Before the live checkout changes, the new commit is built in a separate copy. Dependencies are installed only when the lockfile changed. The typecheck and the test suite run there without the real environment file. If the disk is too full, or the checkout has local edits outside an optional overlay directory, the update stops and leaves the live tree alone.
+Before the live checkout changes, the new commit is built in a separate copy. Dependencies are installed only when the lockfile changed. That install keeps its npm cache outside the checkout. The typecheck and the test suite run there without the real environment file. Their full output is saved under the updater state directory (`logs/` next to the state file, one file per commit, the last 10 kept). The updater log names that file when a check fails. Alerts do not include the test output. If the disk is too full, or the checkout has local edits outside an optional overlay directory, the update stops and leaves the live tree alone. Untracked files that git ignores are not local edits.
 
 On success the service is stopped, the checkout switches, and the service is started once. A health check waits until the service is up and the process has logged a successful start. When the live stream is in use, the check also waits for that stream. If the check fails, the previous version is restored and started, and that commit is remembered so it is not tried again until a newer one is published.
 
@@ -67,7 +67,7 @@ Restore on a replacement machine: decrypt the archive with the age identity, ext
 
 ## Logs
 
-Bot and updater logs are rotated, compressed, and limited to a short history. The system journal has a size cap so logs cannot fill the disk.
+Bot and updater logs are rotated, compressed, and limited to a short history. Check output for each candidate commit is kept with the updater state, latest 10 files. The system journal has a size cap so logs cannot fill the disk.
 
 ## Firewall and SSH
 

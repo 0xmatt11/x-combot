@@ -1,4 +1,6 @@
 node_modules/
+# npm cache when it lands in the checkout. Not a local edit.
+.npm/
 dist/
 .env
 # Local runtime files (mode 0600). Includes data/imagine-toggle.json. Never commit.

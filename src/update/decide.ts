@@ -193,6 +193,49 @@ export function unexpectedDirty(paths: readonly string[], overlayRelPaths: reado
   return paths.map(normalizeRel).filter((rel) => rel && !allowed.has(rel));
 }
 
+export interface PorcelainEntry {
+  /** Two-character porcelain status, such as ` M` or `??`. */
+  code: string;
+  path: string;
+}
+
+export function porcelainEntries(text: string): PorcelainEntry[] {
+  const entries: PorcelainEntry[] = [];
+  for (const line of text.split("\n")) {
+    if (line.length < 4) continue;
+    const code = line.slice(0, 2);
+    const body = line.slice(3).trim();
+    const renamed = body.includes(" -> ") ? body.split(" -> ").pop() ?? body : body;
+    if (renamed) entries.push({ code, path: renamed });
+  }
+  return entries;
+}
+
+/** Paths `git check-ignore` may print for one porcelain path. */
+export function ignoreKeys(value: string): string[] {
+  const norm = normalizeRel(value);
+  if (!norm) return [];
+  const stripped = norm.replace(/\/+$/, "");
+  return stripped && stripped !== norm ? [norm, stripped] : [norm];
+}
+
+/**
+ * Local edits that should stop an update.
+ * Untracked paths that git ignores are not edits. A tracked change still counts.
+ * Overlay paths are allowed.
+ */
+export function localEditPaths(
+  entries: readonly PorcelainEntry[],
+  overlayRelPaths: readonly string[],
+  ignoredUntracked: readonly string[] = [],
+): string[] {
+  const ignored = new Set(ignoredUntracked.flatMap((value) => ignoreKeys(value)));
+  const paths = entries
+    .filter((entry) => entry.code !== "??" || !ignoreKeys(entry.path).some((key) => ignored.has(key)))
+    .map((entry) => entry.path);
+  return unexpectedDirty(paths, overlayRelPaths);
+}
+
 export function normalizeRel(value: string): string {
   return value.replace(/\\/g, "/").replace(/^\.\//, "").trim();
 }
@@ -204,12 +247,5 @@ export function isProtectedRel(value: string): boolean {
 }
 
 export function porcelainPaths(text: string): string[] {
-  const paths: string[] = [];
-  for (const line of text.split("\n")) {
-    if (line.length < 4) continue;
-    const body = line.slice(3).trim();
-    const renamed = body.includes(" -> ") ? body.split(" -> ").pop() ?? body : body;
-    if (renamed) paths.push(renamed);
-  }
-  return paths;
+  return porcelainEntries(text).map((entry) => entry.path);
 }

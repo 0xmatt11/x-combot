@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { runCycle, type UpdateHost } from "../src/update/cycle.js";
-import { decide, isProtectedRel, porcelainPaths, unexpectedDirty, type UpdateObservation } from "../src/update/decide.js";
+import {
+  decide,
+  isProtectedRel,
+  localEditPaths,
+  porcelainEntries,
+  porcelainPaths,
+  unexpectedDirty,
+  type UpdateObservation,
+} from "../src/update/decide.js";
 import { judgeHealth } from "../src/update/health.js";
 import { emptyState, type UpdateState } from "../src/update/state.js";
 
@@ -160,6 +168,12 @@ describe("update decisions", () => {
       "local/settings.json",
       "src/b.ts",
     ]);
+    const entries = porcelainEntries(" M src/a.ts\n?? .npm/\n?? stray.ts\n");
+    expect(localEditPaths(entries, [], [".npm"])).toEqual(["src/a.ts", "stray.ts"]);
+    expect(localEditPaths(entries, ["stray.ts"], [".npm/"])).toEqual(["src/a.ts"]);
+    expect(
+      localEditPaths([{ code: " M", path: ".npm/tracked" }], [], [".npm/", ".npm/tracked"]),
+    ).toEqual([".npm/tracked"]);
     expect(isProtectedRel(".env")).toBe(true);
     expect(isProtectedRel("data/bot.sqlite")).toBe(true);
     expect(isProtectedRel("src/ok.ts")).toBe(false);
@@ -275,9 +289,26 @@ describe("update cycle", () => {
 
   it("does not switch or restart when checks fail, and remembers the commit", async () => {
     const fake = host({ buildOk: false });
-    const ran = await runCycle({ trigger: { kind: "auto" }, state: state(), host: fake, ...cycle });
+    const logged: string[] = [];
+    const notes: string[] = [];
+    const ran = await runCycle({
+      trigger: { kind: "auto" },
+      state: state(),
+      host: fake,
+      ...cycle,
+      log: (line) => logged.push(line),
+      notify: {
+        async notify(event) {
+          notes.push(event.summary);
+        },
+      },
+    });
     expect(fake.calls).toEqual(["fetch", "build", "prune"]);
     expect(ran.result.ok).toBe(false);
+    expect(ran.result.message).toMatch(/did not pass checks/i);
+    expect(logged.some((line) => line.includes("nope"))).toBe(true);
+    expect(notes).toEqual([ran.result.message]);
+    expect(notes.join("\n")).not.toContain("nope");
     expect(ran.state.pendingAnnounce).toBeUndefined();
     expect(ran.state.bad.map((row) => row.sha)).toContain(NEW);
     expect(ran.state.currentSha).toBe(OLD);

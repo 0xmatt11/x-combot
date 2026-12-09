@@ -1,9 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { UpdateConfig } from "./config.js";
-import { isProtectedRel, porcelainPaths, unexpectedDirty } from "./decide.js";
+import { ignoreKeys, isProtectedRel, localEditPaths, porcelainEntries } from "./decide.js";
 import type { UpdateHost } from "./cycle.js";
 import { coercePackageVersion } from "./semver.js";
 
@@ -51,7 +52,7 @@ async function observe(config: UpdateConfig) {
     currentSha === remoteSha
       ? true
       : (await gitCode(config.root, ["merge-base", "--is-ancestor", currentSha, remoteSha])).code === 0;
-  const porcelain = await git(config.root, ["status", "--porcelain"]);
+  const porcelain = await gitStatus(config.root);
   const overlay = overlayPaths(config.overlayDir);
   return {
     currentSha,
@@ -60,7 +61,7 @@ async function observe(config: UpdateConfig) {
     remoteVersion: await versionAt(config.root, remoteSha),
     fastForward,
     remoteVerified: listedSha === remoteSha && /^[0-9a-f]{40}$/i.test(remoteSha),
-    dirtyPaths: unexpectedDirty(porcelainPaths(porcelain), overlay),
+    dirtyPaths: await dirtyPathsFromStatus(config.root, porcelain, overlay),
     freeBytes: await freeBytes(config.buildsDir),
     currentLockHash: await blobHash(config.root, currentSha, "package-lock.json"),
     remoteLockHash: await blobHash(config.root, remoteSha, "package-lock.json"),
@@ -110,11 +111,127 @@ async function buildTree(config: UpdateConfig, sha: string, npmCi: boolean): Pro
     const copied = await run("cp", ["-a", path.join(config.root, "node_modules"), path.join(dir, "node_modules")], config.root, env);
     if (copied.code !== 0) return { ok: false, detail: "Could not reuse installed dependencies." };
   }
+  const steps: string[] = [];
   const typed = await run("npx", ["tsc", "--noEmit"], dir, env);
-  if (typed.code !== 0) return { ok: false, detail: "Typecheck failed." };
+  steps.push(formatCheckStep("typecheck", typed));
+  if (typed.code !== 0) {
+    return { ok: false, detail: checkFailureDetail("Typecheck", saveCheckLog(config.stateDir, sha, steps.join(""))) };
+  }
   const tests = await run("npm", ["test"], dir, env);
-  if (tests.code !== 0) return { ok: false, detail: "Tests failed." };
+  steps.push(formatCheckStep("test", tests));
+  const logFile = saveCheckLog(config.stateDir, sha, steps.join(""));
+  if (tests.code !== 0) return { ok: false, detail: checkFailureDetail("Tests", logFile) };
   return { ok: true, detail: "" };
+}
+
+const CHECK_LOGS_KEPT = 10;
+
+export function checkLogFile(stateDir: string, sha: string): string | undefined {
+  if (!/^[0-9a-f]{40}$/i.test(sha)) return undefined;
+  return path.join(stateDir, "logs", `${sha.toLowerCase()}.log`);
+}
+
+export function formatCheckStep(
+  name: string,
+  result: { code: number; stdout: string; stderr: string },
+): string {
+  return `=== ${name} exit=${result.code} ===\n${withNewline(result.stdout)}${withNewline(result.stderr)}`;
+}
+
+function withNewline(text: string): string {
+  if (!text) return "";
+  return text.endsWith("\n") ? text : `${text}\n`;
+}
+
+/** Failure line for the updater log. The path is not a notification. */
+export function checkFailureDetail(step: string, logFile: string | undefined): string {
+  return logFile ? `${step} failed. Log: ${logFile}` : `${step} failed.`;
+}
+
+export function saveCheckLog(stateDir: string, sha: string, body: string): string | undefined {
+  const file = checkLogFile(stateDir, sha);
+  if (!file) return undefined;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, body, { mode: 0o600 });
+    pruneCheckLogs(path.dirname(file), CHECK_LOGS_KEPT, file);
+    return file;
+  } catch {
+    return undefined;
+  }
+}
+
+export function pruneCheckLogs(dir: string, keep: number, preserve?: string): void {
+  if (!fs.existsSync(dir)) return;
+  const ranked = fs
+    .readdirSync(dir)
+    .filter((name) => /^[0-9a-f]{40}\.log$/i.test(name))
+    .map((name) => {
+      const full = path.join(dir, name);
+      return { full, mtime: fs.statSync(full).mtimeMs };
+    })
+    .sort((a, b) => (b.mtime !== a.mtime ? b.mtime - a.mtime : a.full < b.full ? -1 : a.full > b.full ? 1 : 0));
+  const pinned = preserve ? ranked.filter((file) => file.full === preserve) : [];
+  const rest = ranked.filter((file) => file.full !== preserve);
+  const survivors = new Set(
+    [...pinned, ...rest.slice(0, Math.max(0, keep - pinned.length))].map((file) => file.full),
+  );
+  for (const extra of ranked) {
+    if (!survivors.has(extra.full)) fs.rmSync(extra.full, { force: true });
+  }
+}
+
+export function updaterNpmCacheDir(): string {
+  return path.join(os.tmpdir(), "x-combot-npm-cache");
+}
+
+/** Dirty paths from `git status --porcelain`. Gitignored untracked files are not edits. */
+export async function readLocalEdits(root: string, overlayRelPaths: readonly string[] = []): Promise<string[]> {
+  return dirtyPathsFromStatus(root, await gitStatus(root), overlayRelPaths);
+}
+
+/** Porcelain starts with a space for an unstaged change. Do not trim it. */
+async function gitStatus(root: string): Promise<string> {
+  const result = await run(
+    "git",
+    ["-c", `safe.directory=${root}`, "status", "--porcelain", "--untracked-files=normal"],
+    root,
+    childEnv(),
+  );
+  if (result.code !== 0) throw new Error(result.stderr.trim() || "git status failed");
+  return result.stdout;
+}
+
+async function dirtyPathsFromStatus(
+  root: string,
+  porcelain: string,
+  overlayRelPaths: readonly string[],
+): Promise<string[]> {
+  const entries = porcelainEntries(porcelain);
+  const untracked = entries.filter((entry) => entry.code === "??").map((entry) => entry.path);
+  const ignored = await gitignoredUntracked(root, untracked);
+  return localEditPaths(entries, overlayRelPaths, ignored);
+}
+
+async function gitignoredUntracked(root: string, paths: readonly string[]): Promise<string[]> {
+  const candidates = [...new Set(paths.flatMap((value) => ignoreKeys(value)))];
+  if (candidates.length === 0) return [];
+  try {
+    const result = await runStdin(
+      "git",
+      ["-c", `safe.directory=${root}`, "check-ignore", "--stdin"],
+      root,
+      childEnv(),
+      `${candidates.join("\n")}\n`,
+    );
+    if (result.code !== 0 && result.code !== 1) return [];
+    return result.stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 export type ModuleSwap = "keep" | "restore-backup" | "install-staged";
@@ -291,7 +408,12 @@ function moduleBackup(root: string): string {
   return path.join(root, "node_modules.rollback-backup");
 }
 
+export function updaterCommandEnv(): NodeJS.ProcessEnv {
+  return childEnv();
+}
+
 function childEnv(): NodeJS.ProcessEnv {
+  const cache = updaterNpmCacheDir();
   return {
     PATH: process.env.PATH ?? "",
     HOME: process.env.HOME ?? "",
@@ -299,6 +421,8 @@ function childEnv(): NodeJS.ProcessEnv {
     LANG: process.env.LANG ?? "C.UTF-8",
     CI: "true",
     npm_config_update_notifier: "false",
+    npm_config_cache: cache,
+    NPM_CONFIG_CACHE: cache,
   };
 }
 
@@ -311,6 +435,42 @@ async function git(root: string, args: string[]): Promise<string> {
 async function gitCode(root: string, args: string[]): Promise<{ code: number; stdout: string }> {
   const result = await run("git", ["-c", `safe.directory=${root}`, ...args], root, childEnv());
   return { code: result.code, stdout: result.stdout };
+}
+
+function runStdin(
+  command: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  input: string,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, env });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+    }, 30_000);
+    const finish = (result: { code: number; stdout: string; stderr: string } | Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (result instanceof Error) reject(result);
+      else resolve(result);
+    };
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.once("error", (error) => finish(error));
+    child.once("close", (code) => finish({ code: code ?? 1, stdout, stderr }));
+    child.stdin.end(input);
+  });
 }
 
 async function run(
