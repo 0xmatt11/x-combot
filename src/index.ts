@@ -2,7 +2,8 @@ import fs from "node:fs";
 import { loadDefaults, normalizeBoobsConfig, normalizeXpConfig } from "./config.js";
 import { loadEnv, type Env } from "./env.js";
 import { startLlmRetryDrain } from "./llm/chat-retry.js";
-import { log } from "./log.js";
+import { formatLogTimestamp, log } from "./log.js";
+import { installProcessGuards, markProcessShuttingDown } from "./process-guards.js";
 import { Poller, shouldPollClassicDms } from "./poller.js";
 import { Store } from "./store.js";
 import { ModerationEngine } from "./bot/engine.js";
@@ -81,6 +82,8 @@ import {
   REFRESH_SHUTDOWN_WAIT_MS,
 } from "./x/live-client.js";
 import { RoutedXClient } from "./x/routed-client.js";
+
+installProcessGuards();
 
 async function main(): Promise<void> {
   const env = loadEnv(true);
@@ -593,6 +596,7 @@ async function main(): Promise<void> {
   const shutdown = (code: number) => {
     if (stopRequested) return;
     stopRequested = true;
+    markProcessShuttingDown();
     client.beginShutdown();
     log.info("Shutting down");
     hangWatch?.stop();
@@ -634,7 +638,7 @@ async function main(): Promise<void> {
     onHeartbeat: (at) => writeHeartbeat(hangConfig.heartbeatFile, at),
     // Synchronous stderr so the restart line is in bot.log before process.exit.
     log: (_level, message) => {
-      fs.writeSync(2, `[${new Date().toISOString()}] WARN ${message}\n`);
+      fs.writeSync(2, `[${formatLogTimestamp()}] WARN ${message}\n`);
     },
   });
   process.on("SIGINT", () => shutdown(0));

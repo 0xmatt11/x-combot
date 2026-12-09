@@ -1240,6 +1240,44 @@ describe("older chat media backfill", () => {
     store.close();
   });
 
+  it("gives up on an undecrypted page after the attempt cap and does not read again", async () => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dir = tempDir();
+    const store = new Store(path.join(dir, "bot.sqlite"));
+    const history = createChatHistory(store.db);
+    history.observe(marker("locked", "image", "2026-10-02T00:00:00.000Z"));
+    finishTranscript(store);
+    const client = new MockXClient();
+    client.listConversationDmEvents = async (params) => {
+      client.conversationListCalls.push({
+        conversationId: params.conversationId,
+        maxResults: params.maxResults,
+      });
+      return { events: [], decryptIncomplete: true };
+    };
+    const backup = createChatMediaBackup({
+      rootDir: path.join(dir, "chat-media"),
+      cwd: dir,
+      download: async () => new Uint8Array([4]),
+      decrypt: () => new Uint8Array([4]),
+      hasKey: () => true,
+    });
+    const engine = new ModerationEngine(store, client, runtime(), undefined, {
+      chatMediaBackup: backup,
+      mediaBackfillDecryptAttempts: 2,
+    });
+    expect(await engine.backfillChatMedia()).toBe(true);
+    expect(history.mediaBackfillOf(GROUP)?.done).toBe(false);
+    expect(await engine.backfillChatMedia()).toBe(true);
+    expect(history.mediaStatus(GROUP, "locked", 1)).toBe("unavailable");
+    expect(history.mediaBackfillOf(GROUP)?.done).toBe(true);
+    expect(logged()).toContain("gave up after 2");
+    const calls = client.conversationListCalls.length;
+    expect(await engine.backfillChatMedia()).toBe(false);
+    expect(client.conversationListCalls).toHaveLength(calls);
+    store.close();
+  });
+
   it("reopens a finished catch-up for a new marker and does not loop on no_hash", async () => {
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));

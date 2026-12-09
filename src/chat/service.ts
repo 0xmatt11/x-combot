@@ -41,7 +41,12 @@ import type {
   OutboundVideo,
   SendMessageResult,
 } from "../types.js";
-import { logDecryptErrors } from "./decrypt-log.js";
+import {
+  DECRYPT_SIGNING_KEY_WARN_INTERVAL_MS,
+  isMissingSigningKeyError,
+  logCollapsedWarning,
+  logDecryptErrors,
+} from "./decrypt-log.js";
 import {
   MISSING_KEY_VERSION_ATTEMPTS,
   isMissingConversationKeyError,
@@ -498,7 +503,7 @@ export class ChatService {
     if (!already) {
       const hours = Math.max(1, Math.round(CHAT_INACCESSIBLE_BACKOFF_MS / 3_600_000));
       log.warn(
-        `Skipping Chat group ${conversationId}; this account is not a participant or the conversation was not found. Retrying in ${hours}h, or sooner when Activity delivers an event or the inbox lists the group again.`,
+        `Skipping Chat group ${conversationId}; this account is not a participant or the conversation was not found. Retrying in ${hours}h, or sooner when Activity delivers an event.`,
       );
     }
     return true;
@@ -2377,6 +2382,16 @@ export class ChatService {
 
   private warnDecryptFailure(conversationId: string, raw: RawChatEvent, error: string): void {
     if (isMissingConversationKeyError(error)) return;
+    if (isMissingSigningKeyError(error)) {
+      const senderId = raw.sender_id?.trim() || "unknown";
+      const hours = Math.max(1, Math.round(DECRYPT_SIGNING_KEY_WARN_INTERVAL_MS / 3_600_000));
+      logCollapsedWarning(
+        `${conversationId}\0${senderId}\0no-signing-key`,
+        `Chat decrypt failed in ${conversationId} from sender ${senderId}: no signing key. Further errors for this sender are collapsed for ${hours}h.`,
+        DECRYPT_SIGNING_KEY_WARN_INTERVAL_MS,
+      );
+      return;
+    }
     const eventId = raw.id?.trim() || "unknown";
     const mark = `${conversationId}\0${eventId}\0decrypt`;
     if (this.skippedDecryptLogged.has(mark)) return;

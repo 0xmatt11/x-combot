@@ -5,8 +5,9 @@
 #   /workspace/x-combot/scripts/run-live.sh
 #   # detached: nohup /workspace/x-combot/scripts/run-live.sh >/dev/null 2>&1 &
 # Stop:
-#   kill "$(cat /tmp/x-combot.pid)"    # stops supervisor; child gets SIGTERM
+#   kill "$(cat /tmp/x-combot.pid)"    # SIGTERM exits the supervisor; it does not respawn
 #   # ensure no stray bot: pgrep -af 'tsx src/index.ts'
+# systemd should be Restart=on-failure for this process only. See docs/pi.md.
 #
 # Behavior: cds to repo root, installs deps when node_modules is missing or
 # the installed lock is stale (scripts/ensure-deps.sh), writes supervisor PID
@@ -30,8 +31,27 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-# Boot env is minimal. Keep the caller's PATH so nvm/node stays visible.
-export PATH="/usr/local/bin:/usr/bin:/bin:${ROOT}/node_modules/.bin${PATH:+:$PATH}"
+# Boot env is minimal. The caller's PATH stays first so nvm/node wins over /usr/bin.
+export PATH="${PATH:+$PATH:}/usr/local/bin:/usr/bin:/bin:${ROOT}/node_modules/.bin"
+
+# Log stamps use the system zone unless LOG_TZ is set. The offset stays in the string.
+log_stamp() {
+  if [[ -n "${LOG_TZ:-}" ]]; then
+    TZ="$LOG_TZ" date +%Y-%m-%dT%H:%M:%S.%3N%:z
+  else
+    date +%Y-%m-%dT%H:%M:%S.%3N%:z
+  fi
+}
+
+# sleep in the background so a trapped SIGTERM runs without waiting out the delay.
+sleep_pid=""
+interruptible_sleep() {
+  local sec="$1"
+  sleep "$sec" &
+  sleep_pid=$!
+  wait "$sleep_pid" || true
+  sleep_pid=""
+}
 
 PIDFILE="${X_COMBOT_PIDFILE:-/tmp/x-combot.pid}"
 LOG="${X_COMBOT_LOG:-logs/bot.log}"
@@ -51,7 +71,7 @@ fi
 
 mkdir -p "$(dirname "$LOG")"
 
-if [[ "${X_COMBOT_SUPERVISOR_TEST:-}" != "wait-for-reauth" ]]; then
+if [[ "${X_COMBOT_SUPERVISOR_TEST:-}" != "wait-for-reauth" && "${X_COMBOT_SUPERVISOR_TEST:-}" != "signal-stop" ]]; then
 if [[ -f "$PIDFILE" ]]; then
   old="$(cat "$PIDFILE" 2>/dev/null || true)"
   if [[ -n "${old}" ]] && kill -0 "$old" 2>/dev/null; then
@@ -102,17 +122,17 @@ wait_for_reauth() {
     saw=1
   fi
   {
-    echo "[$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)] ERROR supervisor: X login expired (exit ${REAUTH_EXIT_CODE}); not restarting. Waiting for re-auth (npm run oauth). Checking every ${REAUTH_POLL_SEC}s."
+    echo "[$(log_stamp)] ERROR supervisor: X login expired (exit ${REAUTH_EXIT_CODE}); not restarting. Waiting for re-auth (npm run oauth). Checking every ${REAUTH_POLL_SEC}s."
   } >>"$LOG"
   while true; do
-    sleep "$REAUTH_POLL_SEC" || true
+    interruptible_sleep "$REAUTH_POLL_SEC" || true
     now="$(token_fingerprint)"
     if [[ "$now" != "$baseline" ]]; then
-      echo "[$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)] INFO supervisor: tokens.json changed; resuming" >>"$LOG"
+      echo "[$(log_stamp)] INFO supervisor: tokens.json changed; resuming" >>"$LOG"
       return 0
     fi
     if (( saw == 1 )) && [[ ! -f "$REAUTH_MARKER" ]]; then
-      echo "[$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)] INFO supervisor: reauth marker removed; resuming" >>"$LOG"
+      echo "[$(log_stamp)] INFO supervisor: reauth marker removed; resuming" >>"$LOG"
       return 0
     fi
     if [[ -f "$REAUTH_MARKER" ]]; then
@@ -192,10 +212,14 @@ hang_write_stamp() {
 # Backstop for a frozen event loop. The bot touches HEARTBEAT_FILE every minute.
 hang_watch() {
   local pid="$1"
-  local started now mtime elapsed=0 announced=0 stale
+  local started now mtime elapsed=0 announced=0 stale nap=""
+  trap 'if [[ -n "$nap" ]]; then kill -TERM "$nap" 2>/dev/null || true; fi; exit 0' TERM INT
   started="$(date +%s)"
   while kill -0 "$pid" 2>/dev/null; do
-    sleep 1 || return 0
+    sleep 1 &
+    nap=$!
+    wait "$nap" || return 0
+    nap=""
     kill -0 "$pid" 2>/dev/null || return 0
     elapsed=$(( elapsed + 1 ))
     if (( elapsed < HANG_CHECK_SEC )); then
@@ -221,27 +245,42 @@ hang_watch() {
     fi
     if hang_restart_blocked; then
       if (( announced == 0 )); then
-        echo "[$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)] WARN supervisor: heartbeat stale; restart suppressed by ${HANG_RESTART_COOLDOWN_SEC}s cap" >>"$LOG"
+        echo "[$(log_stamp)] WARN supervisor: heartbeat stale; restart suppressed by ${HANG_RESTART_COOLDOWN_SEC}s cap" >>"$LOG"
         announced=1
       fi
       continue
     fi
-    echo "[$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)] WARN supervisor: heartbeat older than ${HANG_STALE_SEC}s; stopping pid ${pid} for restart" >>"$LOG"
+    echo "[$(log_stamp)] WARN supervisor: heartbeat older than ${HANG_STALE_SEC}s; stopping pid ${pid} for restart" >>"$LOG"
     hang_write_stamp || true
     signal_child TERM "$pid"
     local i=0
     while (( i < TERM_GRACE_SEC )); do
       kill -0 "$pid" 2>/dev/null || return 0
-      sleep 1 || return 0
+      sleep 1 &
+      nap=$!
+      wait "$nap" || return 0
+      nap=""
       i=$(( i + 1 ))
     done
-    echo "[$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)] WARN supervisor: pid ${pid} ignored SIGTERM for ${TERM_GRACE_SEC}s; sending SIGKILL" >>"$LOG"
+    echo "[$(log_stamp)] WARN supervisor: pid ${pid} ignored SIGTERM for ${TERM_GRACE_SEC}s; sending SIGKILL" >>"$LOG"
     signal_child KILL "$pid"
     return 0
   done
 }
 
+# stopping is set from the signal trap. The loop must not start another bot.
+stopping=0
+
 cleanup() {
+  if (( stopping == 1 )); then
+    return 0
+  fi
+  stopping=1
+  if [[ -n "${sleep_pid}" ]] && kill -0 "$sleep_pid" 2>/dev/null; then
+    kill -TERM "$sleep_pid" 2>/dev/null || true
+    wait "$sleep_pid" 2>/dev/null || true
+  fi
+  sleep_pid=""
   if [[ -n "${watch_pid}" ]] && kill -0 "$watch_pid" 2>/dev/null; then
     kill -TERM "$watch_pid" 2>/dev/null || true
     wait "$watch_pid" 2>/dev/null || true
@@ -256,31 +295,52 @@ cleanup() {
       i=$(( i + 1 ))
     done
     if kill -0 "$child_pid" 2>/dev/null; then
-      echo "[$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)] WARN supervisor: pid ${child_pid} ignored SIGTERM for ${TERM_GRACE_SEC}s; sending SIGKILL" >>"$LOG"
+      echo "[$(log_stamp)] WARN supervisor: pid ${child_pid} ignored SIGTERM for ${TERM_GRACE_SEC}s; sending SIGKILL" >>"$LOG"
       signal_child KILL "$child_pid"
     fi
     wait "$child_pid" 2>/dev/null || true
   fi
   rm -f "$PIDFILE"
 }
-trap cleanup EXIT INT TERM
+on_stop() {
+  cleanup
+  exit 0
+}
+trap on_stop INT TERM
+trap cleanup EXIT
 
 backoff=$BACKOFF_SEC
 
 while true; do
+  if (( stopping == 1 )); then
+    exit 0
+  fi
   started_at=$(date +%s)
   {
-    echo "[$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)] INFO supervisor starting npm start (supervisor_pid=$$ backoff=${backoff}s)"
+    echo "[$(log_stamp)] INFO supervisor starting npm start (supervisor_pid=$$ backoff=${backoff}s)"
   } >>"$LOG"
 
+  if [[ "${X_COMBOT_SUPERVISOR_TEST:-}" != "signal-stop" ]] && pgrep -f -- 'tsx src/index\.ts' >/dev/null 2>&1; then
+    echo "[$(log_stamp)] WARN supervisor: tsx src/index.ts already running; not starting a second instance" >>"$LOG"
+    interruptible_sleep "$backoff"
+    continue
+  fi
+
   set +e
-  setsid npm start >>"$LOG" 2>&1 &
+  if [[ "${X_COMBOT_SUPERVISOR_TEST:-}" == "signal-stop" ]]; then
+    setsid sleep 60 >>"$LOG" 2>&1 &
+  else
+    setsid npm start >>"$LOG" 2>&1 &
+  fi
   child_pid=$!
   hang_watch "$child_pid" &
   watch_pid=$!
   wait "$child_pid"
   code=$?
   set -e
+  if (( stopping == 1 )); then
+    exit 0
+  fi
   if [[ -n "$watch_pid" ]]; then
     kill -TERM "$watch_pid" 2>/dev/null || true
     wait "$watch_pid" 2>/dev/null || true
@@ -289,19 +349,25 @@ while true; do
   watch_pid=""
 
   ran=$(( $(date +%s) - started_at ))
+  if (( stopping == 1 )); then
+    exit 0
+  fi
   if [[ "$code" -eq "$REAUTH_EXIT_CODE" ]]; then
     {
-      echo "[$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)] ERROR supervisor: bot exited code=${code} after ${ran}s; X login expired; not restarting"
+      echo "[$(log_stamp)] ERROR supervisor: bot exited code=${code} after ${ran}s; X login expired; not restarting"
     } >>"$LOG"
     wait_for_reauth
     backoff=$BACKOFF_SEC
     continue
   fi
   {
-    echo "[$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)] WARN supervisor: bot exited code=$code after ${ran}s; restart in ${backoff}s"
+    echo "[$(log_stamp)] WARN supervisor: bot exited code=$code after ${ran}s; restart in ${backoff}s"
   } >>"$LOG"
 
-  sleep "$backoff"
+  interruptible_sleep "$backoff"
+  if (( stopping == 1 )); then
+    exit 0
+  fi
 
   if (( ran >= STABLE_SEC )); then
     backoff=$BACKOFF_SEC

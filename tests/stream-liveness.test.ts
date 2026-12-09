@@ -94,7 +94,7 @@ describe("decideStreamLiveness", () => {
       }),
     });
     expect(decision.kind).toBe("recycle");
-    expect(decision.reason).toBe("stream stale: recycling connection after 1800s, reconnecting");
+    expect(decision.reason).toBe("stream recycle: planned reconnect after 1800s");
   });
 
   it("treats a poll miss as proof and does not wait for the stale window", () => {

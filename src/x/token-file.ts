@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { log } from "../log.js";
+import { fetchWithTransientRetry } from "./fetch-retry.js";
 import type { TokenSet } from "../types.js";
 
 /** Refresh when the access token expires inside this window. A restart does not refresh sooner. */
@@ -318,7 +319,7 @@ export async function requestRefreshedTokens(input: {
   if (input.clientSecret) {
     headers.Authorization = `Basic ${Buffer.from(`${input.clientId}:${input.clientSecret}`).toString("base64")}`;
   }
-  const response = await fetch(TOKEN_URL, { method: "POST", headers, body });
+  const response = await fetchWithTransientRetry(TOKEN_URL, { method: "POST", headers, body });
   const raw = await response.text();
   let payload: {
     access_token?: string;
