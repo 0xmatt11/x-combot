@@ -1101,7 +1101,7 @@ SQLite also holds warns, notes, mutes, flood timestamps, processed event ids, wa
 
 The live process is `scripts/run-live.sh`. It writes `/tmp/x-combot.pid`, appends to `logs/bot.log`, and restarts the bot after a crash (5 seconds, then up to 60). Stop it with `kill "$(cat /tmp/x-combot.pid)"`. SIGTERM exits the supervisor after it stops the bot. It does not start another copy. A Raspberry Pi unit should use `Restart=on-failure` so systemd restarts the supervisor only when the supervisor itself fails. See [docs/pi.md](docs/pi.md).
 
-On SIGTERM the bot does not start a new token refresh. A refresh that is already in flight gets up to 5 seconds to finish writing `data/tokens.json` before the process exits. The supervisor sends SIGTERM and waits `TERM_GRACE_SEC` (default 15 seconds) before SIGKILL, both when the hang watchdog stops a frozen bot and when the supervisor itself is stopping. That wait used to be 10 one-second checks. The bot also closes the Activity stream and the database before it exits. An unhandled rejection exits 90. An uncaught exception exits 91. Exit 75 is still the expired login.
+On SIGTERM the bot does not start a new token refresh. A refresh that is already in flight gets up to 5 seconds to finish writing `data/tokens.json` before the process exits. The supervisor sends SIGTERM and waits `TERM_GRACE_SEC` (default 15 seconds) before SIGKILL, both when the hang watchdog stops a frozen bot and when the supervisor itself is stopping. That wait used to be 10 one-second checks. The bot also closes the Activity stream and the database before it exits. An unhandled rejection exits 90. An uncaught exception exits 91. Exit 76 asks for a self-heal restart. The supervisor restarts 76, 90, and 91. Exit 75 is still the expired login and waits.
 
 X API and OAuth token calls time out (20 seconds for JSON, 60 seconds for a media body) and retry a transient 5xx up to 3 times with jitter. A thrown timeout is retried for GET only, so a lost token-refresh response is not sent again. 401, 402, and 429 are unchanged.
 
@@ -1211,3 +1211,95 @@ Tests use `MockXClient` and `MockLlmClient`. Production uses `fetch` against `ht
 - Chat delete needs a sequence id. `delete_for_all` removes any message when this account is a group admin. `!purge <n>` deletes n live messages, newest first (hard cap 100), skips ids already deleted, and also deletes the command line. A rate limit stops the purge and is what the reply reports. Command cleanup does not retry an id already stamped deleted, and it stops when the bot is no longer a member of the group.
 - The local key file is unencrypted identity material. Do not log or commit it.
 - chat-xdk wraps one public key version per user (the newest in the list). One rotate cannot wrap every historical key for the same user.
+
+## Console, alerts, digests, seasons
+
+These switches live in `config/default.yaml` under `ops:` and can be overridden with environment variables. Tokens are environment-only. Do not commit them.
+
+`!summarize` was already implemented. It recaps stored history through the configured LLM. `!catchup` (also `!summarize me`) is the new variant: messages since the caller last spoke, or the last `OPS_CATCHUP_HOURS` (default 12). An explicit `!catchup 4` uses that many hours. Input is capped (`OPS_SUMMARIZE_MAX_MESSAGES`, `OPS_SUMMARIZE_MAX_CHARS`) and uses the same per-user LLM rate limit as `!ask`.
+
+`!search <words>` and `!whosaid <phrase>` read the FTS index for the current group only. `!quote` saves the message you reply to. `!quotes` lists the board.
+
+`!leaderboard` is this month's XP and grow board. `!top` stays the lifetime XP list. `!halloffame` lists past months. `!halloffame all` and `!leaderboard all` are owner-only cross-group views. Seasons roll on the month in `America/New_York`. `OPS_SEASON_RESET=soft` (default) archives standings and leaves lifetime XP alone. `hard` also zeros lifetime XP and grow length. `OPS_SEASONS_ENABLED=false` turns the boards off.
+
+`!digest` is admin-only and off for every group until an admin runs it (`!digest on`, `!digest daily on`, `!digest weekly on`, `!digest off`). Nothing is scheduled until `OPS_DIGEST_ENABLED=true`. An optional flag in `.env.example` also copies each recap to the operator alert channel. Times use `America/New_York`.
+
+`!ops` and `!backup` are owner-only. `!ops` is the same summary as the console screen. `!backup` runs `OPS_BACKUP_COMMAND` (default `/usr/local/sbin/xcombot-backup.sh`) with no shell, then reports success or failure. A failure can also notify the operator alerts channel. The command string cannot contain shell metacharacters.
+
+### Environment
+
+| Variable | Default | Role |
+| --- | --- | --- |
+| `OPS_TIMEZONE` | `America/New_York` | Screen, digests, seasons |
+| `OPS_DASHBOARD_ENABLED` | `true` | Write the local status file |
+| `OPS_STATUS_PATH` | beside the database | Status file path |
+| `OPS_DASHBOARD_HTTP` | `false` | Optional status page |
+| `OPS_DASHBOARD_HOST` | `127.0.0.1` | Loopback only. Any other host is refused |
+| `OPS_DASHBOARD_PORT` | `8765` | Used only when the page is on |
+| `OPS_DASHBOARD_TOKEN` | unset | Required to open the page. Minimum 16 characters. Not read from YAML |
+| Alert bot token | unset | Name is in `.env.example`. Alerts stay off when unset |
+| Alert chat id | unset | Name is in `.env.example`. Both must be set |
+| `OPS_DISK_USED_PERCENT` | `85` | Disk alert threshold |
+| `OPS_ALERT_DEDUPE_MS` | `600000` | Repeat-alert gap |
+| `OPS_ALERT_ERROR_THRESHOLD` | `3` | Errors in the window before an alert |
+| `OPS_ALERT_ERROR_WINDOW_MS` | `300000` | Error window |
+| `OPS_SUMMARIZE_ENABLED` | `true` | `!catchup` |
+| `OPS_SUMMARIZE_MAX_MESSAGES` | `40` | Catch-up cap |
+| `OPS_SUMMARIZE_MAX_CHARS` | `6000` | Catch-up cap |
+| `OPS_CATCHUP_HOURS` | `12` | Fallback window |
+| `OPS_SEARCH_ENABLED` | `true` | `!search` / `!whosaid` |
+| `OPS_SEARCH_LIMIT` | `5` | Result cap (max 10) |
+| `OPS_QUOTES_ENABLED` | `true` | Quote board |
+| `OPS_WATCHDOG_ENABLED` | `true` | Self-heal check |
+| `OPS_WATCHDOG_QUIET_MS` | `1200000` | Quiet window before a canary |
+| `OPS_WATCHDOG_GRACE_MS` | `180000` | Wait after the in-process reconnect |
+| `OPS_SELF_HEAL_EXIT_CODE` | `76` | Distinct from re-auth exit 75 |
+| `OPS_BACKUP_COMMAND` | see config | External backup program |
+| `OPS_BACKUP_TIMEOUT_MS` | `120000` | Kill the program after this |
+| `OPS_DIGEST_ENABLED` | `false` | Bot-wide digest switch |
+| `OPS_DIGEST_DAILY_HOUR` | `8` | Local hour |
+| `OPS_DIGEST_WEEKLY_WEEKDAY` | `1` | Monday = 1 … Sunday = 7 |
+| `OPS_DIGEST_WEEKLY_HOUR` | `9` | Local hour |
+| Digest mirror | `false` | Also send digests to the alert channel. Name is in `.env.example` |
+| `OPS_SEASONS_ENABLED` | `true` | Monthly boards |
+| `OPS_SEASON_RESET` | `soft` | `soft` or `hard` |
+| `X_COMBOT_TTY_MODE` | `dashboard` | `dashboard` or `log` for the console unit |
+
+Alerts (when both alert variables in `.env.example` are set) cover startup, re-auth (exit 75), repeated errors, self-heal recovery, low disk, and backup failure. Text is redacted before it is sent. The same events are not sent again inside the dedupe window.
+
+The self-heal check does not start a second process. If no events arrive for the quiet window and an authenticated `GET /2/users/me` canary fails, it reconnects the stream in-process, waits, and then exits `76` so the existing supervisor starts the next process. Exit `75` is still re-auth and is not restarted. After the new process is up it tells the owner "back online" and sends the same line to alerts when alerts are configured.
+
+### Pi console
+
+The status screen is a terminal program (`npm run dashboard` or `scripts/tty1.sh`). It does not listen on a network port. The optional page is off unless `OPS_DASHBOARD_HTTP=true` and `OPS_DASHBOARD_TOKEN` are both set. That listener binds `127.0.0.1` only, requires `Authorization: Bearer`, and refuses any other bind address. Do not publish it.
+
+Example units are `deploy/x-combot-dashboard.service` (status screen) and `deploy/x-combot-console.service` (log tail). Edit `WorkingDirectory`, `ExecStart`, and `User=` to the install. They are not wired to a public address.
+
+Switch tty1 to the screen:
+
+```bash
+sudo cp deploy/x-combot-dashboard.service /etc/systemd/system/
+# edit WorkingDirectory, ExecStart, and User=
+sudo systemctl disable --now x-combot-console.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now x-combot-dashboard.service
+```
+
+Switch back to the raw log:
+
+```bash
+# one unit: set Environment=X_COMBOT_TTY_MODE=log and restart it
+# or:
+sudo systemctl disable --now x-combot-dashboard.service
+sudo systemctl enable --now x-combot-console.service
+```
+
+### Restore
+
+Stop the bot first. Decrypt a backup yourself, then:
+
+```bash
+npm run restore -- /path/to/decrypted-backup
+```
+
+`scripts/restore.sh` refuses to run while `x-combot.service` is active or `tsx src/index.ts` is running. It copies `bot.sqlite`, `chat-keys.json`, `chat-remote-keys.json`, `tokens.json`, and `.env` into the install and sets mode `0600`. It does not decrypt and it does not print file contents.

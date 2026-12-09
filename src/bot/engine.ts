@@ -38,6 +38,13 @@ import {
 import type { ChatMessage, LlmClient } from "../llm/client.js";
 import { buildLlmMessages, buildUnknownCommandMessages, selectContextTurns, splitReply } from "../llm/context.js";
 import { asChatCopy } from "./user-copy.js";
+import { opsCommandText } from "../ops/commands.js";
+import { defaultOpsConfig, type OpsConfig } from "../ops/config.js";
+import type { OpsActivity } from "../ops/activity.js";
+import type { BackupResult } from "../ops/backup.js";
+import { diskUsage } from "../ops/disk.js";
+import { attachSeasons, type Seasons } from "../ops/seasons.js";
+import type { StatusBoard } from "../ops/board.js";
 import {
   boundedHistoryRetryMs,
   chatErrorStatus,
@@ -540,6 +547,18 @@ export interface EngineDeps {
    * unavailable and stops reading that chat. Default 5.
    */
   mediaBackfillDecryptAttempts?: number;
+  /** Console, search, digest, and season switches. Absent uses safe defaults and does not track seasons. */
+  opsConfig?: OpsConfig;
+  /** Message and command counters for the status file. */
+  activity?: OpsActivity;
+  /** Replaces the external backup program in tests. */
+  backupRunner?: (command: string, timeoutMs: number) => Promise<BackupResult>;
+  /** Called after !backup with success or failure. Used for operator alerts. */
+  onBackup?: (ok: boolean) => void;
+  /** Access-token expiry only. No token bytes. */
+  tokenExpiresAt?: () => number | undefined;
+  /** Short stream label for !ops. Absent uses the health pipeline. */
+  streamLabel?: () => string;
 }
 
 /**
@@ -674,6 +693,8 @@ export class ModerationEngine {
   private readonly outboundIds = new AsyncLocalStorage<string[]>();
   /** 429/402 on the Chat events list. Backfill will not run while this is open. */
   private readonly historyBackoff = new HistoryReadBackoff();
+  /** Monthly XP and grow seasons. Absent when ops config did not turn them on. */
+  private readonly seasons?: Seasons;
   /** Older-attachment catch-up. Default on. The poller calls it after live reads. */
   private readonly chatMediaBackfillEnabled: boolean;
   private readonly mediaBackfillDecryptAttempts: number;
@@ -707,6 +728,12 @@ export class ModerationEngine {
     });
     this.recentImages = deps.recentImages ?? createRecentImageMemory();
     this.gameRoom = new GameRoom(() => this.nextRandom());
+    if (deps.opsConfig?.seasonsEnabled) {
+      this.seasons = attachSeasons(store, {
+        timezone: deps.opsConfig.timezone,
+        reset: deps.opsConfig.seasonReset,
+      });
+    }
   }
 
   async processEvent(
@@ -788,6 +815,7 @@ export class ModerationEngine {
       this.purgeMemory.remember(event);
       this.recordChatHistory(event);
     }
+    this.noteOpsActivity(event, nowMs);
 
     if (event.eventType === "MessageEdit" || event.eventType === "MessageDelete") {
       this.alreadyHandled(event);
@@ -3204,6 +3232,102 @@ export class ModerationEngine {
     return mergeMembers([rows ? [...rows.values()] : []]);
   }
 
+  private noteOpsActivity(event: DmEvent, nowMs: number): void {
+    const activity = this.deps.activity;
+    if (!activity || !event.conversationId) return;
+    activity.noteEvent(nowMs);
+    if (event.eventType === "MessageCreate") activity.noteMessage(event.conversationId, nowMs);
+  }
+
+  private async replyOps(
+    event: DmEvent,
+    command: ParsedCommand,
+    senderIsAdmin: boolean,
+    settings: ResolvedConversationConfig,
+    actions: EngineActions,
+    nowMs: number,
+  ): Promise<void> {
+    if (
+      command.name !== "ops" &&
+      command.name !== "backup" &&
+      command.name !== "search" &&
+      command.name !== "whosaid" &&
+      command.name !== "quote" &&
+      command.name !== "quotes" &&
+      command.name !== "catchup" &&
+      command.name !== "leaderboard" &&
+      command.name !== "halloffame" &&
+      command.name !== "digest"
+    ) {
+      return;
+    }
+    const config = this.deps.opsConfig ?? defaultOpsConfig();
+    const text = await opsCommandText({
+      name: command.name,
+      query: "query" in command ? command.query : "phrase" in command ? command.phrase : undefined,
+      hours: command.name === "catchup" ? command.hours : undefined,
+      scope:
+        command.name === "leaderboard" || command.name === "halloffame" ? command.scope : undefined,
+      args: command.name === "digest" ? command.args : undefined,
+      replyKeys: [event.replyTo?.sequenceId, event.replyTo?.eventId].filter(
+        (key): key is string => Boolean(key),
+      ),
+      nowMs,
+      conversationId: event.conversationId,
+      senderId: event.senderId ?? "",
+      ownerId: this.config.ownerId,
+      isOwner: event.senderId === this.config.ownerId,
+      isAdmin: senderIsAdmin,
+      llmAllow: settings.llmAllow,
+      config,
+      store: this.store,
+      history: this.chatHistory,
+      seasons: this.seasons,
+      llm: this.llmClient,
+      llmEnabled: settings.llmEnabled,
+      llmPerUser: settings.llmRateLimitPerUser,
+      llmWindowMs: settings.llmRateLimitWindowMs,
+      excludeMessageId: event.id,
+      board: command.name === "ops" ? this.opsBoard(nowMs) : undefined,
+      backupRunner: this.deps.backupRunner,
+      onBackup: this.deps.onBackup,
+    });
+    if (!text) return;
+    await this.reply(event.conversationId, text, actions);
+  }
+
+  private opsBoard(nowMs: number): StatusBoard {
+    const config = this.deps.opsConfig ?? defaultOpsConfig();
+    const activity = this.deps.activity;
+    const pipeline = this.deps.health?.view();
+    const stream =
+      this.deps.streamLabel?.() ??
+      (pipeline?.activity.phase === "ok"
+        ? "connected"
+        : pipeline?.activity.phase === "off"
+          ? "off"
+          : (pipeline?.activity.phase ?? "n/a"));
+    const diskTarget = this.store.filename === ":memory:" ? process.cwd() : this.store.filename;
+    return {
+      nowMs,
+      timezone: config.timezone,
+      startedAtMs: this.deps.health?.startedAtMs ?? this.startedAtMs,
+      version: this.deps.buildVersion?.version,
+      sha: this.deps.buildVersion?.sha,
+      stream,
+      lastEventAtMs: activity?.lastEventAt(),
+      tokenExpiresAtMs: this.deps.tokenExpiresAt?.(),
+      groups: activity?.groups() ?? [],
+      commands: activity?.topCommands() ?? [],
+      recentErrors: activity?.errorCount(nowMs) ?? 0,
+      disk: diskUsage(diskTarget),
+      hall:
+        this.seasons?.hall(undefined, 5).map((row) => `${row.season}  ${row.username ?? "member"}  ${row.xp} xp`) ??
+        [],
+      logTail: activity?.logTail() ?? [],
+    };
+  }
+
   private async handleCommand(
     event: DmEvent,
     command: ParsedCommand,
@@ -3214,6 +3338,7 @@ export class ModerationEngine {
   ): Promise<void> {
     const conversationId = event.conversationId;
     const senderId = event.senderId!;
+    this.deps.activity?.noteCommand(command.name);
 
     switch (command.name) {
       case "help": {
@@ -3510,6 +3635,17 @@ export class ModerationEngine {
       case "stand":
         await this.handleCasino(event, command.name, command.args, settings, actions, nowMs);
         return;
+      case "search":
+      case "whosaid":
+      case "quote":
+      case "quotes":
+      case "catchup":
+      case "leaderboard":
+      case "halloffame":
+      case "ops":
+      case "backup":
+        await this.replyOps(event, command, senderIsAdmin, settings, actions, nowMs);
+        return;
       default:
         break;
     }
@@ -3520,6 +3656,9 @@ export class ModerationEngine {
     }
 
     switch (command.name) {
+      case "digest":
+        await this.replyOps(event, command, senderIsAdmin, settings, actions, nowMs);
+        return;
       case "warn": {
         const target = await this.resolveModerationUser(command.target, event, actions);
         if (!target) return;
@@ -3716,7 +3855,9 @@ export class ModerationEngine {
         return;
       }
       case "settings": {
-        await this.reply(conversationId, formatSettings(settings), actions);
+        const flags = this.store.getSettings(conversationId);
+        const digest = `digest_daily: ${flags?.digest_daily === true}\ndigest_weekly: ${flags?.digest_weekly === true}`;
+        await this.reply(conversationId, `${formatSettings(settings)}\n${digest}`, actions);
         return;
       }
       case "admin": {

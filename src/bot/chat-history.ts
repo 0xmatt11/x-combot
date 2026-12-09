@@ -1292,6 +1292,170 @@ export class ChatHistory {
       .all(conversationId) as ChatHistoryMembershipRow[];
   }
 
+  /** Newest first. One group. Deleted rows are skipped. */
+  searchText(conversationId: string, words: string[], limit: number): ChatHistoryMessageRow[] {
+    if (!this.enabled || limit <= 0) return [];
+    const tokens = words
+      .map((word) => word.trim().toLowerCase().replace(/"/g, ""))
+      .filter((word) => word.length > 0)
+      .slice(0, 8);
+    if (tokens.length === 0) return [];
+    const cap = Math.min(20, Math.floor(limit));
+    if (this.fts) {
+      const match = tokens.map((word) => `"${word}"`).join(" AND ");
+      try {
+        return this.db
+          .prepare(
+            `SELECT m.* FROM chat_history_messages m
+             JOIN chat_history_fts ON chat_history_fts.rowid = m.id
+             WHERE chat_history_fts MATCH ?
+               AND m.conversation_id = ?
+               AND m.deleted_in_x_at IS NULL
+             ORDER BY COALESCE(m.ts_ms, 0) DESC, m.id DESC
+             LIMIT ?`,
+          )
+          .all(match, conversationId, cap) as ChatHistoryMessageRow[];
+      } catch {
+        // Bad tokens fall through to LIKE.
+      }
+    }
+    return this.likeMessages(conversationId, tokens, cap, false);
+  }
+
+  /** Phrase match in one group. Newest first. Deleted rows are skipped. */
+  searchPhrase(conversationId: string, phrase: string, limit: number): ChatHistoryMessageRow[] {
+    if (!this.enabled || limit <= 0) return [];
+    const cleaned = phrase.trim().toLowerCase().replace(/"/g, "");
+    if (!cleaned) return [];
+    const cap = Math.min(20, Math.floor(limit));
+    if (this.fts) {
+      try {
+        return this.db
+          .prepare(
+            `SELECT m.* FROM chat_history_messages m
+             JOIN chat_history_fts ON chat_history_fts.rowid = m.id
+             WHERE chat_history_fts MATCH ?
+               AND m.conversation_id = ?
+               AND m.deleted_in_x_at IS NULL
+             ORDER BY COALESCE(m.ts_ms, 0) DESC, m.id DESC
+             LIMIT ?`,
+          )
+          .all(`"${cleaned}"`, conversationId, cap) as ChatHistoryMessageRow[];
+      } catch {
+        // Fall through to LIKE.
+      }
+    }
+    return this.likeMessages(conversationId, [cleaned], cap, true);
+  }
+
+  /**
+   * Oldest first, for catch-up. The limit keeps the newest rows in the window,
+   * then this returns them in chronological order.
+   */
+  messagesSince(
+    conversationId: string,
+    sinceMs: number,
+    limit: number,
+    excludeMessageId?: string,
+  ): ChatHistoryMessageRow[] {
+    if (!this.enabled || limit <= 0) return [];
+    return this.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT * FROM chat_history_messages
+           WHERE conversation_id = ?
+             AND ts_ms >= ?
+             AND deleted_in_x_at IS NULL
+             AND (? IS NULL OR message_id != ?)
+           ORDER BY ts_ms DESC, id DESC
+           LIMIT ?
+         )
+         ORDER BY ts_ms ASC, id ASC`,
+      )
+      .all(
+        conversationId,
+        sinceMs,
+        excludeMessageId ?? null,
+        excludeMessageId ?? null,
+        Math.min(200, Math.floor(limit)),
+      ) as ChatHistoryMessageRow[];
+  }
+
+  /** Timestamp of this sender's previous stored message, excluding one id. */
+  previousOwnMessageAt(
+    conversationId: string,
+    senderId: string,
+    beforeMs: number,
+    excludeMessageId?: string,
+  ): number | undefined {
+    if (!this.enabled) return undefined;
+    const row = this.db
+      .prepare(
+        `SELECT ts_ms AS ts_ms FROM chat_history_messages
+         WHERE conversation_id = ?
+           AND sender_id = ?
+           AND ts_ms IS NOT NULL
+           AND ts_ms <= ?
+           AND (? IS NULL OR message_id != ?)
+           AND deleted_in_x_at IS NULL
+         ORDER BY ts_ms DESC, id DESC
+         LIMIT 1`,
+      )
+      .get(
+        conversationId,
+        senderId,
+        beforeMs,
+        excludeMessageId ?? null,
+        excludeMessageId ?? null,
+      ) as { ts_ms: number } | undefined;
+    return row?.ts_ms;
+  }
+
+  messageByKeys(conversationId: string, keys: readonly string[]): ChatHistoryMessageRow | undefined {
+    if (!this.enabled) return undefined;
+    const unique = [...new Set(keys.map((key) => key.trim()).filter(Boolean))];
+    for (const key of unique) {
+      const row = this.db
+        .prepare(
+          `SELECT * FROM chat_history_messages
+           WHERE conversation_id = ?
+             AND deleted_in_x_at IS NULL
+             AND (message_id = ? OR sequence_id = ? OR raw_sequence_id = ?)
+           LIMIT 1`,
+        )
+        .get(conversationId, key, key, key) as ChatHistoryMessageRow | undefined;
+      if (row?.text?.trim()) return row;
+    }
+    return undefined;
+  }
+
+  private likeMessages(
+    conversationId: string,
+    parts: string[],
+    limit: number,
+    phrase: boolean,
+  ): ChatHistoryMessageRow[] {
+    const clauses = ["conversation_id = ?", "deleted_in_x_at IS NULL"];
+    const params: (string | number)[] = [conversationId];
+    const needles = phrase ? [parts.join(" ")] : parts;
+    for (const part of needles) {
+      const like = `%${escapeLike(part)}%`;
+      clauses.push(
+        "(lower(text) LIKE ? ESCAPE '\\' OR lower(ifnull(original_text, '')) LIKE ? ESCAPE '\\')",
+      );
+      params.push(like, like);
+    }
+    params.push(limit);
+    return this.db
+      .prepare(
+        `SELECT * FROM chat_history_messages
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY COALESCE(ts_ms, 0) DESC, id DESC
+         LIMIT ?`,
+      )
+      .all(...params) as ChatHistoryMessageRow[];
+  }
+
   private appendMessage(event: DmEvent, senderLabel?: string): boolean {
     const conversationId = event.conversationId;
     const messageId = event.id;

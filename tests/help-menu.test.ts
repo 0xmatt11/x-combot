@@ -16,13 +16,15 @@ const groupId = "1578398451921985538";
 const SHORT_HELP = [
   "!ask — ask the bot",
   "!rules — group rules",
-  "!summarize — recap this chat",
+  "!summarize / !catchup — recap this chat",
+  "!search / !quote — find or save a line",
   "Newer encryption — messages that failed to decrypt now show up",
   "!imagine — make an image",
   "!video — short video",
   "!voice — speak a line",
   "!troll @user — roast someone",
   "!xp / !top — level and leaderboard",
+  "!leaderboard / !halloffame — season board",
   "!games — game list",
   "!milady / !meow — a meme or a kitten",
   "!help all — every command (!commands)",
@@ -63,7 +65,7 @@ describe("short !help menu", () => {
 
     const commandLines = menu.split("\n").filter((line) => line.startsWith("!"));
     expect(commandLines.length).toBeGreaterThanOrEqual(8);
-    expect(commandLines.length).toBeLessThanOrEqual(12);
+    expect(commandLines.length).toBeLessThanOrEqual(16);
     for (const line of menu.split("\n")) {
       expect(line.length).toBeLessThan(80);
     }
