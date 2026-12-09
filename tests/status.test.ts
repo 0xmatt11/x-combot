@@ -453,7 +453,7 @@ describe("!status command", () => {
 describe("readBuildVersion", () => {
   it("reads the package version and does not throw when git metadata is odd", () => {
     const build = readBuildVersion();
-    expect(build.version).toBe("1.0.0");
+    expect(build.version).toBe("1.1.0");
     if (build.sha) expect(build.sha).toMatch(/^[0-9a-f]{7}$/);
   });
 });

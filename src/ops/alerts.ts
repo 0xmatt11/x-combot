@@ -57,6 +57,10 @@ export class OpsAlerts {
     return this.send("backup", "Backup failed.");
   }
 
+  selfHeal(): Promise<void> {
+    return this.send("watchdog", "Watchdog is restarting the bot after a failed check.");
+  }
+
   async disk(usedPercent: number): Promise<void> {
     if (usedPercent < this.options.diskUsedPercent) {
       this.diskOpen = false;

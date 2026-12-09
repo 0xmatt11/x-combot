@@ -13,13 +13,14 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 
 ### Public
 
+- The owner can operate the bot from a private menu. It stays off until a token and allowed user ids are set.
 - The bot can report its version, update from the public branch, and roll back to a saved build.
 - After a healthy update, groups where the owner is an admin get a short release note.
 
 ### Internal
 
+- Reliability: control-panel alerts are deduped, and quiet hours hold non-critical alerts.
 - Reliability: a failed update returns to the last good version and is not tried again until a newer commit is published.
-- This tree stays at v1.0.0 and includes the owner console, backup command, and season boards.
 
 ## v1.0.0 - 2026-12-09
 

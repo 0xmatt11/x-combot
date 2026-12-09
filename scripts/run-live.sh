@@ -17,8 +17,9 @@
 # Exit 75 means the X login expired (data/reauth-needed). The supervisor does
 # not restart on that code. It checks every REAUTH_POLL_SEC (default 60s) and
 # starts again only after data/tokens.json changes or the marker is removed.
-# Exit 76 is a self-heal request. Exit 90 is an unhandled rejection. Exit 91
-# is an uncaught exception. Those three restart with the usual backoff.
+# Exit 76 is a self-heal request. Exit 77 is an operator restart from the
+# Telegram control panel. Exit 90 is an unhandled rejection. Exit 91
+# is an uncaught exception. Those restart with the usual backoff.
 # A heartbeat file older than HANG_STALE_SEC (default 10 min), after a
 # HANG_GRACE_SEC (default 5 min) grace, is SIGTERM, then SIGKILL after
 # TERM_GRACE_SEC (default 15s) so an in-flight token refresh can finish

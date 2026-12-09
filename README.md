@@ -1194,6 +1194,7 @@ src/bot/image-search.ts # duckduckgo, keyless Bing HTML, reddit, serpapi, Azure 
 src/chat/listen.ts      # CHAT_LISTEN all | allowlist | off
 src/chat/poller.ts      # catch-up poll, inbox discovery, watermarks
 src/chat/activity.ts    # stream/webhook parse and intake
+src/ops/                 # status board, alerts, digests, seasons, private owner menu
 src/hang-watchdog.ts    # pause/resume and dead Activity stream recovery
 src/chat/identity.ts    # key file and Juicebox unlock
 src/store.ts            # SQLite, including processed_events and watermarks
@@ -1281,9 +1282,23 @@ These switches live in `config/default.yaml` under `ops:` and can be overridden 
 | `OPS_SEASON_RESET` | `soft` | `soft` or `hard` |
 | `X_COMBOT_TTY_MODE` | `dashboard` | `dashboard` or `log` for the console unit |
 
-Alerts (when both alert variables in `.env.example` are set) cover startup, re-auth (exit 75), repeated errors, self-heal recovery, low disk, and backup failure. Text is redacted before it is sent. The same events are not sent again inside the dedupe window.
+Alerts (when the control bot or both alert variables in `.env.example` are set) cover startup, re-auth (exit 75), repeated errors, self-heal recovery, low disk, and backup failure. Text is redacted before it is sent. The same events are not sent again inside the dedupe window.
 
 The self-heal check does not start a second process. If no events arrive for the quiet window and an authenticated `GET /2/users/me` canary fails, it reconnects the stream in-process, waits, and then exits `76` so the existing supervisor starts the next process. Exit `75` is still re-auth and is not restarted. After the new process is up it tells the owner "back online" and sends the same line to alerts when alerts are configured.
+
+### Telegram control panel
+
+A private menu on Telegram. It is off until `TELEGRAM_CONTROL_BOT_TOKEN` and `TELEGRAM_CONTROL_ALLOWED_USER_IDS` are both set. It uses long polling (`getUpdates`) over outbound HTTPS. It does not open a port and it does not register a webhook.
+
+1. In Telegram, open `@BotFather` and create a bot. Copy the token into `TELEGRAM_CONTROL_BOT_TOKEN`.
+2. Send `/start` to that bot from the owner account. Telegram shows the numeric user id in the bot API or in a client that displays it. Put only that number in `TELEGRAM_CONTROL_ALLOWED_USER_IDS`. Several ids are comma-separated. A username is rejected at startup.
+3. Start the bot. `/start` or `/menu` opens the menu. Only a private chat from an allowed id is answered. Anyone else in a private chat gets one short refusal. Group chats are ignored.
+
+Restart exits `77`. The supervisor starts the process again. The host is not rebooted. When the updater's service helper is installed and the unit is active, restart stops and starts that unit instead of stacking a second process.
+
+Update and rollback queue the same request files as `!update` and `!rollback`. Pause, resume, and announcement on/off use the updater's state file. Destructive actions (restart, update, rollback, kick, ban, broadcast, season reset, hard reset) ask for a confirm button that expires after one minute.
+
+Setup, the menu, quiet hours, and the alert list are in [docs/telegram-control.md](docs/telegram-control.md). No chat command was added, so `!help` is unchanged.
 
 ### Pi console
 
