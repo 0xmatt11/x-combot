@@ -35,3 +35,7 @@ keywords = ["xai-"]
 [[allowlists]]
 description = "Synthetic chat-xdk test vectors"
 paths = ['''tests/fixtures/sdk_vectors\.json$''']
+
+[[allowlists]]
+description = "Fixed placeholder used by the local dashboard tests"
+regexes = ['''0123456789abcdef''']
