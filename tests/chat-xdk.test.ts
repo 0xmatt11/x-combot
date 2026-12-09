@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { missingConversationKeyVersion } from "../src/chat/conversation-keys.js";
 import { chatEventToDm } from "../src/chat/normalize.js";
 import { createServer } from "node:http";
 import { generateIdentity, openChatCipher, readKeyFile, writeKeyFile } from "../src/chat/identity.js";
@@ -550,6 +551,19 @@ describe("chat-xdk WASM boundary", () => {
     );
     expect(reaction?.eventType).toBe("ReactionAdd");
     expect(reaction?.reactionTargetSequenceId).toBe("55");
+    const deleted = chatEventToDm(
+      "g1",
+      { id: "del-1", sender_id: "1111" },
+      { type: "messageDeleted", id: "del-1", senderId: "1111", sequenceIds: ["55"] },
+    );
+    expect(deleted?.eventType).toBe("MessageDelete");
+    expect(deleted?.targetSequenceIds).toEqual(["55"]);
+    expect(
+      missingConversationKeyVersion(
+        "Decryption failed: no conversation key for version '1001' of the replied-to message; pass reply_to_ckces",
+      ),
+    ).toBe("1001");
+    expect(missingConversationKeyVersion("No conversation key for version 100")).toBe("100");
   });
 
   it("imports a local key file and decrypts without Juicebox", async () => {

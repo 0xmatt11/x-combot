@@ -74,6 +74,9 @@ export interface DecryptedEvent {
   memberIds?: string[];
   /** WASM field name beside `change_type`. Not `current_member_ids`. */
   member_ids?: string[];
+  /** chat-xdk 0.8.1 `messageDeleted` targets. */
+  sequenceIds?: string[];
+  sequence_ids?: string[];
   change?: {
     changeType?: string;
     change_type?: string;

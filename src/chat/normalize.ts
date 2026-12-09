@@ -206,7 +206,7 @@ export function chatEventToDm(
       };
     }
   }
-  if (topKind === "messagedelete" || topKind === "delete") {
+  if (topKind === "messagedelete" || topKind === "messagedeleted" || topKind === "delete") {
     const topDelete = readHistoryDelete(decrypted);
     if (topDelete) {
       return {

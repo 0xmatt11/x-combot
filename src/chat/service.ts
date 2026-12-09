@@ -2,6 +2,7 @@ import {
   CHAT_IMAGES_PER_MESSAGE,
   deliverImageBatches,
   imageBatchShouldSplit,
+  readImageSendRateLimit,
   uploadImageSlot,
   type SendImagesOptions,
   type SendImagesResult,
@@ -762,7 +763,12 @@ export class ChatService {
         `No conversation key cached for ${conversationId}. The bot must decrypt a KeyChange before sending Chat media.`,
       );
     }
-    const prepared: { attachment: ChatMediaAttachment; bytes: Uint8Array }[] = [];
+    const prepared: {
+      attachment: ChatMediaAttachment;
+      bytes: Uint8Array;
+      source?: OutboundImage;
+    }[] = [];
+    let skippedSealed = 0;
     let uploadLimited: SendImagesResult["rateLimited"];
     let index = 0;
     const numberNames = images.length > 1;
@@ -778,6 +784,7 @@ export class ChatService {
             const size = this.cipher.encryptedMediaSize!(bytes.byteLength);
             return {
               bytes,
+              source: current,
               attachment: {
                 mediaHashKey: "",
                 width: inspected.width,
@@ -818,7 +825,15 @@ export class ChatService {
       splitOn: imageBatchShouldSplit,
       send: async (batch) => {
         if (this.sealsMediaWithMessage()) {
-          const sent = await this.postSealedImages(conversationId, caption, latest, batch);
+          const sealed = await this.sendSealedAlbum(
+            conversationId,
+            caption,
+            latest,
+            batch,
+            options?.substitute,
+          );
+          skippedSealed += sealed.skipped;
+          const sent = sealed.sent;
           this.emitLocalMedia({
             conversationId,
             messageId: sent.dmEventId,
@@ -859,6 +874,7 @@ export class ChatService {
       },
     });
     if (uploadLimited && !delivered.rateLimited) delivered.rateLimited = uploadLimited;
+    if (skippedSealed > 0) delivered.attached = Math.max(0, delivered.attached - skippedSealed);
     return delivered;
   }
 
@@ -1216,6 +1232,70 @@ export class ChatService {
     }
   }
 
+  /**
+   * Seal one album. A non-rate-limit failure on one image drops or replaces
+   * that image and the message is built again for whoever is left.
+   */
+  private async sendSealedAlbum(
+    conversationId: string,
+    caption: MediaCaption | undefined,
+    latest: { key: Uint8Array; version: string },
+    batch: readonly { attachment: ChatMediaAttachment; bytes: Uint8Array; source?: OutboundImage }[],
+    substitute?: (image: OutboundImage) => Promise<OutboundImage | undefined>,
+  ): Promise<{ sent: SendMessageResult; skipped: number }> {
+    let working = batch.map((item) => ({ ...item, attachment: { ...item.attachment } }));
+    let skipped = 0;
+    const tried = new WeakSet<OutboundImage>();
+    while (working.length > 0) {
+      try {
+        const sent = await this.postSealedImages(conversationId, caption, latest, working);
+        return { sent, skipped };
+      } catch (error) {
+        if (readImageSendRateLimit(error) || isChatMessageTooLarge(error)) throw error;
+        if (!(error instanceof SealedUploadError) || error.index >= working.length) throw error;
+        const failed = working[error.index];
+        working = working.filter((_, index) => index !== error.index);
+        const source = failed?.source;
+        let replaced = false;
+        if (substitute && source && !tried.has(source)) {
+          tried.add(source);
+          try {
+            const next = await substitute(source);
+            if (next?.bytes && next.bytes.byteLength > 0) {
+              const inspected = await inspectChatImage(next.bytes, next.mimeType);
+              const size = this.cipher.encryptedMediaSize!(next.bytes.byteLength);
+              working.push({
+                bytes: next.bytes,
+                source: next,
+                attachment: {
+                  mediaHashKey: "",
+                  width: inspected.width,
+                  height: inspected.height,
+                  filesizeBytes: size,
+                  filename: failed?.attachment.filename || inspected.filename,
+                },
+              });
+              replaced = true;
+            }
+          } catch (substituteError) {
+            if (readImageSendRateLimit(substituteError)) throw substituteError;
+            log.warn(
+              `Image fallback failed (${substituteError instanceof Error ? substituteError.message : String(substituteError)})`,
+            );
+          }
+        }
+        if (!replaced) {
+          skipped += 1;
+          log.warn(
+            `Image upload failed; skipping that image (${error instanceof Error ? error.message : String(error)})`,
+          );
+        }
+        if (working.length === 0) throw error;
+      }
+    }
+    throw new Error(`Cannot encrypt a Chat image in ${conversationId}.`);
+  }
+
   private async postSealedImages(
     conversationId: string,
     caption: MediaCaption | undefined,
@@ -1233,9 +1313,16 @@ export class ChatService {
         sessionId: string;
         mediaHashKey: string;
       }[] = [];
-      for (const item of batch) {
+      for (let index = 0; index < batch.length; index += 1) {
+        const item = batch[index]!;
         const size = item.attachment.filesizeBytes;
-        const session = await this.http.beginChatMediaUpload!(conversationId, size);
+        let session: { sessionId: string; mediaHashKey: string };
+        try {
+          session = await this.http.beginChatMediaUpload!(conversationId, size);
+        } catch (error) {
+          if (readImageSendRateLimit(error)) throw error;
+          throw new SealedUploadError(index, error);
+        }
         item.attachment.mediaHashKey = session.mediaHashKey;
         item.attachment.filesizeBytes = size;
         started.push({ item, sessionId: session.sessionId, mediaHashKey: session.mediaHashKey });
@@ -1265,23 +1352,34 @@ export class ChatService {
       if (!eventB64) {
         throw new Error(`Cannot encrypt a Chat image in ${conversationId}: the message event was not returned.`);
       }
-      for (const row of started) {
-        const ciphertext = this.cipher.encryptMediaForMessage!({
-          plaintext: row.item.bytes,
-          eventB64,
-          mediaHashKey: row.mediaHashKey,
-          conversationKey: latest.key,
-          conversationKeyVersion: latest.version,
-        });
-        if (ciphertext.byteLength === 0) {
-          throw new Error("Chat media encryption produced empty ciphertext.");
+      for (let index = 0; index < started.length; index += 1) {
+        const row = started[index]!;
+        let ciphertext: Uint8Array;
+        try {
+          ciphertext = this.cipher.encryptMediaForMessage!({
+            plaintext: row.item.bytes,
+            eventB64,
+            mediaHashKey: row.mediaHashKey,
+            conversationKey: latest.key,
+            conversationKeyVersion: latest.version,
+          });
+        } catch (error) {
+          throw new SealedUploadError(index, error);
         }
-        await this.http.finishChatMediaUpload!(
-          conversationId,
-          row.sessionId,
-          row.mediaHashKey,
-          ciphertext,
-        );
+        if (ciphertext.byteLength === 0) {
+          throw new SealedUploadError(index, new Error("Chat media encryption produced empty ciphertext."));
+        }
+        try {
+          await this.http.finishChatMediaUpload!(
+            conversationId,
+            row.sessionId,
+            row.mediaHashKey,
+            ciphertext,
+          );
+        } catch (error) {
+          if (readImageSendRateLimit(error)) throw error;
+          throw new SealedUploadError(index, error);
+        }
       }
       try {
         return await this.postBuiltPayload(conversationId, payload);
@@ -3022,6 +3120,16 @@ function failedDecryptBlobs(encoded: string[], errors: Record<string, string>): 
     else if (encoded.includes(key)) failed.add(key);
   }
   return failed;
+}
+
+class SealedUploadError extends Error {
+  readonly index: number;
+
+  constructor(index: number, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = "SealedUploadError";
+    this.index = index;
+  }
 }
 
 const MAX_REPLY_KEY_CHANGES = 16;
