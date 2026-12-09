@@ -18,7 +18,6 @@ export interface ControlConfig {
   noticePath: string;
   backupDir?: string;
   securityCommand?: string;
-  hermesUsername?: string;
   quietStart?: number;
   quietEnd?: number;
   root: string;
@@ -60,14 +59,6 @@ export function parseAllowedUserIds(raw: string | undefined, required: boolean):
   return [...new Set(parts)];
 }
 
-/** Public Telegram username. A bad value is ignored so a typo cannot point at the wrong bot. */
-export function parseHermesUsername(raw: string | undefined): string | undefined {
-  const name = raw?.trim().replace(/^@+/, "");
-  if (!name) return undefined;
-  if (!/^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(name)) return undefined;
-  return name;
-}
-
 export function parseGithubRepo(raw: string | undefined): string {
   const value = raw?.trim() || DEFAULT_REPO;
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value)) {
@@ -88,16 +79,13 @@ export function resolveControlConfig(env: NodeJS.ProcessEnv, hints: ControlHints
     timezone: hints.timezone,
     morningHour: hour(env.OPS_MORNING_REPORT_HOUR, 8),
     morningEnabled: envFlag(env.OPS_MORNING_REPORT_ENABLED, true),
-    noEventMinutes: whole(env.OPS_ALERT_NO_EVENT_MINUTES, 20, 1, 1440),
+    noEventMinutes: noEventMinutes(env.OPS_ALERT_NO_EVENT_MINUTES),
     dedupeMs: hints.dedupeMs,
     githubRepo: parseGithubRepo(env.OPS_GITHUB_REPOSITORY),
     noticePath: env.OPS_NOTICE_PATH?.trim() || hints.noticePath,
     ...(env.OPS_BACKUP_DIR?.trim() ? { backupDir: env.OPS_BACKUP_DIR.trim() } : {}),
     ...(env.OPS_SECURITY_STATUS_COMMAND?.trim()
       ? { securityCommand: env.OPS_SECURITY_STATUS_COMMAND.trim() }
-      : {}),
-    ...(parseHermesUsername(env.HERMES_TELEGRAM_USERNAME)
-      ? { hermesUsername: parseHermesUsername(env.HERMES_TELEGRAM_USERNAME) }
       : {}),
     ...(quiet ? { quietStart: quiet.start, quietEnd: quiet.end } : {}),
     root: hints.root,
@@ -119,6 +107,18 @@ export function controlPaths(databasePath: string, root = process.cwd()): {
     lockPath: path.join(dir, "telegram-control.lock"),
     consoleModePath: path.join(dir, "console-mode"),
   };
+}
+
+/** `0` disables the stream-outage alert. Quiet chat is not this timer. */
+export function noEventMinutes(raw: string | undefined): number {
+  const text = raw?.trim();
+  if (!text) return 180;
+  if (!/^\d+$/.test(text)) {
+    throw new Error("OPS_ALERT_NO_EVENT_MINUTES must be a whole number from 0 to 1440");
+  }
+  const parsed = Number(text);
+  if (parsed > 1440) throw new Error("OPS_ALERT_NO_EVENT_MINUTES must be a whole number from 0 to 1440");
+  return parsed;
 }
 
 function hour(raw: string | undefined, fallback: number): number {

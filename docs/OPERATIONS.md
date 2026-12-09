@@ -36,7 +36,7 @@ npm run update -- unpin
 
 In chat, only the owner can use `!version`, `!update`, `!rollback`, `!updates pause|resume`, and `!announce`. Those commands queue work for the timer. They do not give the bot account a shell.
 
-Install the timer on the host with `scripts/install-updater.sh`. Pass the install directory and the service account. It does not embed those values in git.
+Install the timer on the host with `scripts/install-updater.sh --help` for the flags. Pass the install directory and the service account. It does not embed those values in git. A backup timer is not installed unless you pass `--with-backups`. If one is already installed, that flag leaves it alone.
 
 ## Versions
 

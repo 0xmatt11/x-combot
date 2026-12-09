@@ -6,7 +6,7 @@
 #   # detached: nohup /workspace/x-combot/scripts/run-live.sh >/dev/null 2>&1 &
 # Stop:
 #   kill "$(cat /tmp/x-combot.pid)"    # SIGTERM exits the supervisor; it does not respawn
-#   # ensure no stray bot: pgrep -af 'tsx src/index.ts'
+#   # a second copy is a node/tsx process running this checkout's src/index.ts
 # systemd should be Restart=on-failure for this process only. See docs/pi.md.
 #
 # Behavior: cds to repo root, installs deps when node_modules is missing or
@@ -74,7 +74,21 @@ fi
 
 mkdir -p "$(dirname "$LOG")"
 
+# shellcheck source=live-bot-pids.sh
+source "${ROOT}/scripts/live-bot-pids.sh"
+
+if [[ "${X_COMBOT_SUPERVISOR_TEST:-}" == "list-bots" ]]; then
+  live_bot_pids "$ROOT" "$$"
+  exit 0
+fi
+
 if [[ "${X_COMBOT_SUPERVISOR_TEST:-}" != "wait-for-reauth" && "${X_COMBOT_SUPERVISOR_TEST:-}" != "signal-stop" ]]; then
+LOCKFILE="${PIDFILE}.lock"
+exec 9>"$LOCKFILE"
+if ! flock -n 9; then
+  echo "x-combot supervisor already running (lock ${LOCKFILE}). Stop that supervisor first." >&2
+  exit 1
+fi
 if [[ -f "$PIDFILE" ]]; then
   old="$(cat "$PIDFILE" 2>/dev/null || true)"
   if [[ -n "${old}" ]] && kill -0 "$old" 2>/dev/null; then
@@ -83,10 +97,12 @@ if [[ -f "$PIDFILE" ]]; then
   fi
 fi
 
-# Refuse a second live bot even if pidfile is stale.
-if pgrep -f -- 'tsx src/index\.ts' >/dev/null 2>&1; then
-  echo "tsx src/index.ts already running; stop it before starting the supervisor." >&2
-  pgrep -af -- 'tsx src/index\.ts' >&2 || true
+# Refuse a second live bot even if the pidfile is stale.
+# Only a node or tsx process whose argv is this checkout's src/index.ts counts.
+bots="$(live_bot_pids "$ROOT" "$$")"
+if [[ -n "$bots" ]]; then
+  echo "This checkout's bot is already running. Stop it before starting the supervisor." >&2
+  printf '%s\n' "$bots" >&2
   exit 1
 fi
 
@@ -323,8 +339,8 @@ while true; do
     echo "[$(log_stamp)] INFO supervisor starting npm start (supervisor_pid=$$ backoff=${backoff}s)"
   } >>"$LOG"
 
-  if [[ "${X_COMBOT_SUPERVISOR_TEST:-}" != "signal-stop" ]] && pgrep -f -- 'tsx src/index\.ts' >/dev/null 2>&1; then
-    echo "[$(log_stamp)] WARN supervisor: tsx src/index.ts already running; not starting a second instance" >>"$LOG"
+  if [[ "${X_COMBOT_SUPERVISOR_TEST:-}" != "signal-stop" ]] && [[ -n "$(live_bot_pids "$ROOT" "$$")" ]]; then
+    echo "[$(log_stamp)] WARN supervisor: this checkout's bot is already running; not starting a second instance" >>"$LOG"
     interruptible_sleep "$backoff"
     continue
   fi

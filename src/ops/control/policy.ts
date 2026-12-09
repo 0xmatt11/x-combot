@@ -61,6 +61,11 @@ export class AlertGate {
   clear(key: string): void {
     this.last.delete(key);
   }
+
+  /** Quiet hours or mute. Does not stamp the dedupe clock. */
+  blocks(severity: AlertSeverity): boolean {
+    return this.quiet.decision(this.now(), severity) !== "send";
+  }
 }
 
 /** Quiet hours and redaction in front of an existing sender. A suppressed alert counts as handled. */

@@ -221,8 +221,6 @@ async function renderScreen(hooks: ControlHooks, screen: string, args: Record<st
       return imagine(hooks);
     case "quiet":
       return quiet(hooks);
-    case "hermes":
-      return hermes(hooks);
     case "updates":
       return updates(hooks);
     case "rollback":
@@ -262,10 +260,7 @@ function home(): View {
         { text: "Quiet hours", op: "nav", args: { screen: "quiet" } },
         { text: "Updates", op: "nav", args: { screen: "updates" } },
       ],
-      [
-        { text: "Ask Hermes", op: "nav", args: { screen: "hermes" } },
-        { text: "Help", op: "nav", args: { screen: "help" } },
-      ],
+      [{ text: "Help", op: "nav", args: { screen: "help" } }],
     ],
   };
 }
@@ -484,14 +479,6 @@ function quiet(hooks: ControlHooks): View {
       back(),
     ],
   };
-}
-
-function hermes(hooks: ControlHooks): View {
-  const view = hooks.hermes();
-  const rows: ButtonSpec[][] = [];
-  if (view.url) rows.push([{ text: "Open chat", op: "nav", args: { screen: "hermes" }, url: view.url }]);
-  rows.push(back());
-  return { text: view.text, rows };
 }
 
 function updates(hooks: ControlHooks): View {

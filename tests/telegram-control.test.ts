@@ -20,6 +20,7 @@ import { AlertGate, formatAudit, outboundText, severityForOpsText } from "../src
 import { QuietHours, inQuietHours, untilTomorrow } from "../src/ops/control/quiet.js";
 import { OPERATOR_RESTART_EXIT_CODE, restartMode } from "../src/ops/control/restart.js";
 import { abortableDelay } from "../src/ops/control/start.js";
+import type { StreamAlertMemory } from "../src/ops/control/stream-alert.js";
 import type { ControlHooks, Incoming, PanelResult } from "../src/ops/control/types.js";
 import { updaterStateDir, UPDATER_MISSING, queueRollbackRequest, queueUpdateRequest, setUpdaterPin } from "../src/ops/control/updater.js";
 import { requestToTrigger, takeNextRequest } from "../src/update/requests.js";
@@ -86,7 +87,6 @@ function baseHooks(partial: Partial<ControlHooks> = {}): ControlHooks {
     clearQuiet: () => "quiet off",
     muteAlerts: () => "muted alerts",
     clearAlertMute: () => "unmuted",
-    hermes: () => ({ text: "hermes" }),
     updates: () => "Updater not installed\nRestart is still available.",
     pauseUpdates: () => "paused",
     resumeUpdates: () => "resumed",
@@ -112,6 +112,18 @@ function button(result: PanelResult, label: string): string {
 function tap(userId: string, data: string): Incoming {
   return { kind: "callback", userId, chatId: userId, data, messageId: 7 };
 }
+
+describe("telegram control menu", () => {
+  it("does not offer another bot, and keeps the other rows in pairs", async () => {
+    const callbacks = new CallbackStore(() => 1);
+    const panel = createControlPanel(baseHooks(), callbacks);
+    const home = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "/menu" });
+    const labels = (home.keyboard ?? []).map((row) => row.map((item) => item.text));
+    expect(labels.flat()).not.toContain("Ask Hermes");
+    expect(labels.at(-1)).toEqual(["Help"]);
+    for (const row of labels.slice(0, -1)) expect(row).toHaveLength(2);
+  });
+});
 
 describe("telegram control auth", () => {
   it("allows only a private chat from a numeric id", () => {
@@ -297,9 +309,238 @@ describe("telegram control alerts", () => {
 
     quiet.mute("1h", now);
     expect(gate.decide("reauth-2", "critical")).toBe("muted");
+    expect(gate.blocks("normal")).toBe(true);
     const tomorrow = untilTomorrow(now, "UTC", 8);
     expect(dayKey(tomorrow, "UTC")).not.toBe(dayKey(now, "UTC"));
     expect(zonedParts(tomorrow, "UTC").hour).toBe(8);
+    db.close();
+  });
+});
+
+describe("stream outage alert", () => {
+  const start = Date.UTC(2026, 0, 2, 12);
+
+  it("defaults to 180 minutes and treats 0 as off", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "x-combot-minutes-"));
+    roots.push(root);
+    expect(resolveControlConfig({}, hints(root)).noEventMinutes).toBe(180);
+    expect(resolveControlConfig({ OPS_ALERT_NO_EVENT_MINUTES: "0" }, hints(root)).noEventMinutes).toBe(0);
+    expect(resolveControlConfig({ OPS_ALERT_NO_EVENT_MINUTES: "20" }, hints(root)).noEventMinutes).toBe(20);
+    expect(() => resolveControlConfig({ OPS_ALERT_NO_EVENT_MINUTES: "1441" }, hints(root))).toThrow(/0 to 1440/);
+  });
+
+  it("stays quiet while the stream is connected, then alerts once per outage", async () => {
+    const sent: string[] = [];
+    const memory = { alerted: false };
+    const db = new Database(":memory:");
+    const quiet = new QuietHours(db, "UTC", 8);
+    let now = start;
+    let signal: { state: "connected" | "down"; lastKeepaliveAt?: number; fault?: boolean } = {
+      state: "connected",
+      lastKeepaliveAt: start,
+    };
+    const tick = () =>
+      monitorTick({
+        now: () => now,
+        timeZone: "UTC",
+        morningHour: 8,
+        morningEnabled: false,
+        noEventMs: 180 * 60_000,
+        lastEventAt: () => start,
+        stream: () => signal,
+        streamAlert: memory,
+        keyFailures: () => 0,
+        keyBaseline: { count: 0 },
+        notice: () => "",
+        history: () => [],
+        report: () => "",
+        gate: new AlertGate(quiet, 11 * 60_000, () => now),
+        send: async (text) => {
+          sent.push(text);
+          return true;
+        },
+        db,
+      });
+
+    for (const minutes of [20, 31, 42]) {
+      now = start + minutes * 60_000;
+      signal = { state: "connected", lastKeepaliveAt: now };
+      await tick();
+    }
+    expect(sent).toEqual([]);
+
+    signal = { state: "down", fault: true };
+    now = start + 50 * 60_000;
+    await tick();
+    expect(sent).toEqual([]);
+    now = start + 50 * 60_000 + 180 * 60_000;
+    await tick();
+    now = start + 50 * 60_000 + 191 * 60_000;
+    await tick();
+    expect(sent).toEqual(["X connection is down."]);
+
+    signal = { state: "connected", lastKeepaliveAt: now };
+    await tick();
+    expect(sent).toEqual(["X connection is down.", "X connection is back to normal."]);
+
+    signal = { state: "down", fault: true };
+    await tick();
+    now += 180 * 60_000;
+    await tick();
+    expect(sent).toEqual([
+      "X connection is down.",
+      "X connection is back to normal.",
+      "X connection is down.",
+    ]);
+    db.close();
+  });
+
+  it("alerts on a dead keepalive even when chat events are fresh, and not on event age alone", async () => {
+    const sent: string[] = [];
+    const memory = { alerted: false };
+    let now = start + 180 * 60_000;
+    const db = new Database(":memory:");
+    await monitorTick({
+      now: () => now,
+      timeZone: "UTC",
+      morningHour: 8,
+      morningEnabled: false,
+      noEventMs: 180 * 60_000,
+      lastEventAt: () => now,
+      stream: () => ({ state: "connected", lastKeepaliveAt: start }),
+      streamAlert: memory,
+      keyFailures: () => 0,
+      keyBaseline: { count: 0 },
+      notice: () => "",
+      history: () => [],
+      report: () => "",
+      gate: new AlertGate(new QuietHours(db, "UTC", 8), 60_000, () => now),
+      send: async (text) => {
+        sent.push(text);
+        return true;
+      },
+      db,
+    });
+    expect(sent).toEqual(["X connection has no keepalive."]);
+
+    const silent: string[] = [];
+    await monitorTick({
+      now: () => now,
+      timeZone: "UTC",
+      morningHour: 8,
+      morningEnabled: false,
+      noEventMs: 180 * 60_000,
+      lastEventAt: () => start,
+      stream: () => ({ state: "unknown" }),
+      streamAlert: { alerted: false },
+      keyFailures: () => 0,
+      keyBaseline: { count: 0 },
+      notice: () => "",
+      history: () => [],
+      report: () => "",
+      gate: new AlertGate(new QuietHours(db, "UTC", 8), 60_000, () => now),
+      send: async (text) => {
+        silent.push(text);
+        return true;
+      },
+      db,
+    });
+    expect(silent).toEqual([]);
+
+    const faulted: string[] = [];
+    await monitorTick({
+      now: () => now,
+      timeZone: "UTC",
+      morningHour: 8,
+      morningEnabled: false,
+      noEventMs: 180 * 60_000,
+      lastEventAt: () => start,
+      stream: () => ({ state: "unknown", fault: true }),
+      streamAlert: { alerted: false },
+      keyFailures: () => 0,
+      keyBaseline: { count: 0 },
+      notice: () => "",
+      history: () => [],
+      report: () => "",
+      gate: new AlertGate(new QuietHours(db, "UTC", 8), 60_000, () => now),
+      send: async (text) => {
+        faulted.push(text);
+        return true;
+      },
+      db,
+    });
+    expect(faulted).toEqual(["X connection is down."]);
+    db.close();
+  });
+
+  it("holds the outage and the recovery during quiet hours, and sends nothing when disabled", async () => {
+    const db = new Database(":memory:");
+    const quiet = new QuietHours(db, "UTC", 8);
+    quiet.setHours(0, 23);
+    const sent: string[] = [];
+    const memory: StreamAlertMemory = { alerted: false };
+    let now = start;
+    let down = true;
+    const tick = () =>
+      monitorTick({
+        now: () => now,
+        timeZone: "UTC",
+        morningHour: 8,
+        morningEnabled: false,
+        noEventMs: 180 * 60_000,
+        lastEventAt: () => start,
+        stream: () => (down ? { state: "down", fault: true } : { state: "connected", lastKeepaliveAt: now }),
+        streamAlert: memory,
+        keyFailures: () => 0,
+        keyBaseline: { count: 0 },
+        notice: () => "",
+        history: () => [],
+        report: () => "",
+        gate: new AlertGate(quiet, 60_000, () => now),
+        send: async (text) => {
+          sent.push(text);
+          return true;
+        },
+        db,
+      });
+    now = start + 180 * 60_000;
+    await tick();
+    down = false;
+    await tick();
+    expect(sent).toEqual([]);
+
+    quiet.clearHours();
+    down = true;
+    memory.alerted = false;
+    delete memory.unhealthySince;
+    await tick();
+    now += 180 * 60_000;
+    await tick();
+    expect(sent).toEqual(["X connection is down."]);
+
+    const off: string[] = [];
+    await monitorTick({
+      now: () => now + 24 * 60 * 60_000,
+      timeZone: "UTC",
+      morningHour: 8,
+      morningEnabled: false,
+      noEventMs: 0,
+      lastEventAt: () => start,
+      stream: () => ({ state: "down", fault: true }),
+      streamAlert: { alerted: false },
+      keyFailures: () => 0,
+      keyBaseline: { count: 0 },
+      notice: () => "",
+      history: () => [],
+      report: () => "",
+      gate: new AlertGate(new QuietHours(db, "UTC", 8), 60_000, () => now),
+      send: async (text) => {
+        off.push(text);
+        return true;
+      },
+      db,
+    });
+    expect(off).toEqual([]);
     db.close();
   });
 });
@@ -552,6 +793,7 @@ function context(store: Store, sent: string[]): ControlContext {
     activity: new OpsActivity(0),
     startedAtMs: 0,
     streamLabel: () => "connected",
+    streamHealth: () => ({ state: "connected", lastKeepaliveAt: Date.now() }),
     tokenExpiresAt: () => undefined,
     reauthNeeded: () => false,
     keys: () => undefined,

@@ -48,6 +48,7 @@ import { formatAudit, type AlertSeverity } from "./policy.js";
 import type { QuietHours } from "./quiet.js";
 import { requestProcessRestart } from "./restart.js";
 import { controlSetting, deleteControlSetting, putControlSetting } from "./schema.js";
+import type { StreamSignal } from "./stream-alert.js";
 import { textHash, queueRollbackRequest, queueUpdateRequest, readUpdater, setUpdaterAnnounce, setUpdaterPin, UPDATER_MISSING } from "./updater.js";
 import type { ControlHooks } from "./types.js";
 
@@ -59,6 +60,7 @@ export interface ControlContext {
   activity: OpsActivity;
   startedAtMs: number;
   streamLabel(): string;
+  streamHealth(): StreamSignal;
   tokenExpiresAt(): number | undefined;
   reauthNeeded(): boolean;
   keys():
@@ -362,15 +364,6 @@ export function createControlHooks(ctx: ControlContext): ControlHooks {
     clearAlertMute() {
       ctx.quiet.clearMute();
       return ctx.quiet.describe(now());
-    },
-    hermes() {
-      const name = ctx.config.hermesUsername;
-      if (!name) {
-        return {
-          text: "Ask Hermes\nThis is a separate Telegram bot. Set HERMES_TELEGRAM_USERNAME to its public username. No name is built in.",
-        };
-      }
-      return { text: `Message @${name} in Telegram.`, url: `https://t.me/${name}` };
     },
     updates() {
       const updater = readUpdater(ctx.config.root, ctx.env);
