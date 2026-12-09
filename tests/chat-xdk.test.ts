@@ -489,21 +489,22 @@ describe("chat-xdk WASM boundary", () => {
   it("opens the replied-to message when replyToCkces carries its key change", async () => {
     const cipher = await openFixtureChat();
     const other = new Uint8Array(32).fill(7);
+    const plaintext = "zeta-reply-marker";
     expect(() =>
-      cipher.encryptReply(vectors.event_conversation_id, "re", {
+      cipher.encryptReply(vectors.event_conversation_id, plaintext, {
         replyToEvent: vectors.event_message_b64,
         conversationKey: other,
         conversationKeyVersion: "2002",
       }),
     ).toThrow(/reply_to_ckces/);
-    const reply = cipher.encryptReply(vectors.event_conversation_id, "re", {
+    const reply = cipher.encryptReply(vectors.event_conversation_id, plaintext, {
       replyToEvent: vectors.event_message_b64,
       conversationKey: other,
       conversationKeyVersion: "2002",
       replyToCkces: [vectors.event_key_change_b64],
     });
     expect(reply.encodedEventSignature).toBeTruthy();
-    expect(reply.encryptedContent).not.toContain("re");
+    expect(reply.encryptedContent).not.toContain(plaintext);
   });
 
   it("maps camelCase reply fields from a decrypted 0.8.1 event", async () => {

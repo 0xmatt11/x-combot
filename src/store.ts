@@ -274,10 +274,32 @@ CREATE TABLE IF NOT EXISTS grow_loans (
 );
 `;
 
+export interface StoreSeasonHook {
+  onXp(
+    conversationId: string,
+    userId: string,
+    username: string | undefined,
+    delta: number,
+    nowMs: number,
+  ): void;
+  onGrow(
+    conversationId: string,
+    userId: string,
+    label: string | undefined,
+    length: number,
+    nowMs: number,
+  ): void;
+}
+
 export class Store {
   readonly db: Database.Database;
   /** `:memory:` or the path passed to the constructor. Used to chmod the file. */
   readonly filename: string;
+  private seasonHook?: StoreSeasonHook;
+
+  setSeasonHook(hook: StoreSeasonHook | undefined): void {
+    this.seasonHook = hook;
+  }
 
   constructor(filename: string) {
     this.filename = filename;
@@ -957,6 +979,7 @@ export class Store {
     xp: number,
     username?: string,
   ): void {
+    const before = this.getUserXp(conversationId, userId).xp;
     this.db
       .prepare(
         `INSERT INTO user_xp (conversation_id, user_id, xp, username, updated_at)
@@ -973,6 +996,10 @@ export class Store {
         username ?? null,
         new Date().toISOString(),
       );
+    const delta = xp - before;
+    if (delta !== 0) {
+      this.seasonHook?.onXp(conversationId, userId, username, delta, Date.now());
+    }
   }
 
   /**
@@ -1442,6 +1469,7 @@ export class Store {
         row.streak,
         row.streakMax,
       );
+    this.seasonHook?.onGrow(row.conversationId, row.userId, row.label, row.length, row.grownAtMs);
   }
 
   getGrowLoan(conversationId: string, userId: string): number {

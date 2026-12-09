@@ -1,8 +1,10 @@
 import fs from "node:fs";
+import path from "node:path";
 import { loadDefaults, normalizeBoobsConfig, normalizeXpConfig } from "./config.js";
 import { loadEnv, type Env } from "./env.js";
 import { startLlmRetryDrain } from "./llm/chat-retry.js";
-import { log } from "./log.js";
+import { formatLogTimestamp, log } from "./log.js";
+import { installProcessGuards, markProcessShuttingDown } from "./process-guards.js";
 import { Poller, shouldPollClassicDms } from "./poller.js";
 import { Store } from "./store.js";
 import { ModerationEngine } from "./bot/engine.js";
@@ -81,7 +83,16 @@ import {
   REFRESH_SHUTDOWN_WAIT_MS,
 } from "./x/live-client.js";
 import { RoutedXClient } from "./x/routed-client.js";
+import { alertsConfigured, DASHBOARD_TOKEN_MIN, resolveOps } from "./ops/config.js";
+import { OpsActivity } from "./ops/activity.js";
+import { createTelegramSender } from "./ops/telegram.js";
+import { OpsAlerts } from "./ops/alerts.js";
+import { recoveryPathBeside, startOpsRuntime, statusPathBeside } from "./ops/runtime.js";
+import { Seasons } from "./ops/seasons.js";
+import { takeRecoveryMarker } from "./ops/watchdog.js";
 import { canAnnounceIn, startReleaseAnnouncements } from "./update/announce.js";
+
+installProcessGuards();
 
 async function main(): Promise<void> {
   const env = loadEnv(true);
@@ -108,9 +119,34 @@ async function main(): Promise<void> {
     },
   });
 
+  const opsConfig = resolveOps(defaults.ops, process.env, {
+    statusPath: statusPathBeside(env.databasePath),
+  });
+  const opsActivity = new OpsActivity();
+  const opsAlerts = new OpsAlerts(
+    createTelegramSender({ token: opsConfig.telegramToken, chatId: opsConfig.telegramChatId }),
+    {
+      dedupeMs: opsConfig.alertDedupeMs,
+      errorThreshold: opsConfig.alertErrorThreshold,
+      errorWindowMs: opsConfig.alertErrorWindowMs,
+      diskUsedPercent: opsConfig.diskUsedPercent,
+    },
+  );
+  client.setOnReauth(() => opsAlerts.reauth());
+  let resumedFromHeal = false;
+
   const me = await client.getMe();
   clearReauthMarker(env.tokenPath);
   log.info(`Authenticated as @${me.username ?? "unknown"} (${me.id})`);
+  if (takeRecoveryMarker(recoveryPathBeside(env.databasePath))) {
+    resumedFromHeal = true;
+    try {
+      await opsAlerts.recovered();
+      await client.sendDirectMessage(env.botOwnerId, "x-combot is back online.");
+    } catch {
+      log.warn("Back online notice failed");
+    }
+  }
 
   if (env.boobsEnabled !== undefined || env.boobsVision !== undefined) {
     defaults.boobs = normalizeBoobsConfig({
@@ -299,6 +335,7 @@ async function main(): Promise<void> {
   chatService?.setLocalMediaHandler((media) => mediaBackup.saveLocal(media));
 
   const health = new RuntimeHealth();
+  let opsStream = "off";
   const engine = new ModerationEngine(
     store,
     xClient,
@@ -356,6 +393,13 @@ async function main(): Promise<void> {
         includeDeleted: env.chatHistoryIncludeDeleted,
       },
       chatMediaBackup: mediaBackup,
+      opsConfig,
+      activity: opsActivity,
+      onBackup: (ok) => {
+        if (!ok) void opsAlerts.backupFailed();
+      },
+      tokenExpiresAt: () => client.tokenExpiresAtMs(),
+      streamLabel: () => opsStream,
     },
   );
   const historyLimited =
@@ -553,6 +597,7 @@ async function main(): Promise<void> {
         },
         onStreamEvent: () => {
           const at = Date.now();
+          opsActivity.noteEvent(at);
           streamLiveness.lastEventAt = at;
           if (
             streamLiveness.lastChatActivityAt === undefined ||
@@ -562,12 +607,14 @@ async function main(): Promise<void> {
           }
         },
         onStreamConnected: () => {
+          opsStream = "connected";
           const at = Date.now();
           streamLiveness.connectedAt = at;
           streamLiveness.lastByteAt = at;
           streamBytes.at = at;
         },
         onStreamReconnecting: () => {
+          opsStream = "down";
           streamLiveness.connectedAt = undefined;
         },
       })
@@ -610,12 +657,15 @@ async function main(): Promise<void> {
       (watchStream ? ", watching the Activity stream." : "."),
   );
   let hangWatch: { stop(): void } | undefined;
+  let opsRuntime: { stop(): void } | undefined;
   let stopRequested = false;
   const shutdown = (code: number) => {
     if (stopRequested) return;
     stopRequested = true;
+    markProcessShuttingDown();
     client.beginShutdown();
     log.info("Shutting down");
+    opsRuntime?.stop();
     hangWatch?.stop();
     streamSupervisor?.stop();
     if (historyPrune) clearInterval(historyPrune);
@@ -656,9 +706,53 @@ async function main(): Promise<void> {
     onHeartbeat: (at) => writeHeartbeat(hangConfig.heartbeatFile, at),
     // Synchronous stderr so the restart line is in bot.log before process.exit.
     log: (_level, message) => {
-      fs.writeSync(2, `[${new Date().toISOString()}] WARN ${message}\n`);
+      fs.writeSync(2, `[${formatLogTimestamp()}] WARN ${message}\n`);
     },
   });
+  if (activity.enabled) opsStream = opsStream === "off" ? "starting" : opsStream;
+  opsRuntime = await startOpsRuntime({
+    config: opsConfig,
+    activity: opsActivity,
+    alerts: opsAlerts,
+    store,
+    startedAtMs: health.startedAtMs,
+    diskPath: path.dirname(env.databasePath),
+    recoveryPath: recoveryPathBeside(env.databasePath),
+    streamLabel: () => opsStream,
+    tokenExpiresAt: () => client.tokenExpiresAtMs(),
+    seasons: opsConfig.seasonsEnabled
+      ? new Seasons(store.db, { timezone: opsConfig.timezone, reset: opsConfig.seasonReset })
+      : undefined,
+    authorized: (conversationId) => store.isChatAuthorized(conversationId),
+    send: async (conversationId, text) => {
+      await xClient.sendMessage(conversationId, text);
+    },
+    canary: async () => {
+      try {
+        await client.getMe();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    reconnect: () => {
+      activityRuntime?.stream?.reconnect();
+      void chatPoller?.kick();
+    },
+    exit: (code) => shutdown(code),
+  });
+  const pageOn =
+    opsConfig.dashboardHttp &&
+    Boolean(opsConfig.dashboardToken) &&
+    opsConfig.dashboardToken!.length >= DASHBOARD_TOKEN_MIN;
+  log.info(
+    pageOn
+      ? "Status page is bound to localhost and requires a token."
+      : "Status page is off. The console screen reads a local file and does not listen.",
+  );
+  log.info(alertsConfigured(opsConfig) ? "Operator alerts are on." : "Operator alerts are off.");
+  if (!resumedFromHeal) void opsAlerts.startup();
+
   process.on("SIGINT", () => shutdown(0));
   process.on("SIGTERM", () => shutdown(0));
 }

@@ -122,7 +122,11 @@ describe("run-live reauth wait", () => {
     const source = fs.readFileSync(script, "utf8");
     expect(source.includes(`REAUTH_EXIT_CODE=${REAUTH_EXIT_CODE}`)).toBe(true);
     expect(source.includes('TERM_GRACE_SEC="$(hang_num "$TERM_GRACE_SEC" 15 5)"')).toBe(true);
+    expect(source.includes("on_stop()")).toBe(true);
+    expect(source.includes('export PATH="${PATH:+$PATH:}/usr/local/bin:/usr/bin:/bin:${ROOT}/node_modules/.bin"')).toBe(true);
     expect(source.includes('[[ "$code" -eq "$REAUTH_EXIT_CODE" ]]')).toBe(true);
+    expect(source.includes("Exit 76 is a self-heal request")).toBe(true);
+    expect(source.includes("-eq 76")).toBe(false);
     const graceWaits = source.split("while (( i < TERM_GRACE_SEC ))").length - 1;
     expect(graceWaits).toBe(2);
   });

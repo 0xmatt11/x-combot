@@ -16,6 +16,27 @@ export const DEFAULT_CHAT_HISTORY_MAX_DAYS = 0;
 /** How often a running process drops rows past an explicit retention cap. */
 export const CHAT_HISTORY_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
+/** Undecrypted media-backfill pages for one chat before those files are left. */
+export const DEFAULT_MEDIA_BACKFILL_DECRYPT_ATTEMPTS = 5;
+export const MAX_MEDIA_BACKFILL_DECRYPT_ATTEMPTS = 100;
+
+export function loadMediaBackfillDecryptAttempts(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.CHAT_MEDIA_BACKFILL_DECRYPT_ATTEMPTS?.trim();
+  if (!raw) return DEFAULT_MEDIA_BACKFILL_DECRYPT_ATTEMPTS;
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(
+      `CHAT_MEDIA_BACKFILL_DECRYPT_ATTEMPTS must be a whole number from 1 to ${MAX_MEDIA_BACKFILL_DECRYPT_ATTEMPTS}`,
+    );
+  }
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_MEDIA_BACKFILL_DECRYPT_ATTEMPTS) {
+    throw new Error(
+      `CHAT_MEDIA_BACKFILL_DECRYPT_ATTEMPTS must be a whole number from 1 to ${MAX_MEDIA_BACKFILL_DECRYPT_ATTEMPTS}`,
+    );
+  }
+  return parsed;
+}
+
 /** True when a positive message cap or age cap is configured. `0` is unlimited. */
 export function chatHistoryHasRetentionLimit(maxMessages: number, maxDays: number): boolean {
   return maxMessages > 0 || maxDays > 0;
@@ -247,6 +268,7 @@ export function ensureChatHistorySchema(db: Database.Database): { fts: boolean }
       queued INTEGER NOT NULL DEFAULT 0,
       no_hash INTEGER NOT NULL DEFAULT 0,
       unavailable INTEGER NOT NULL DEFAULT 0,
+      undecrypted_attempts INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     );
   `);
@@ -258,6 +280,7 @@ export function ensureChatHistorySchema(db: Database.Database): { fts: boolean }
   ensureColumn(db, "chat_history_media", "encoded_event", "TEXT");
   // Rows written before this column existed are finished files.
   ensureColumn(db, "chat_history_media", "status", "TEXT NOT NULL DEFAULT 'saved'");
+  ensureColumn(db, "chat_media_backfill", "undecrypted_attempts", "INTEGER NOT NULL DEFAULT 0");
   const fts = ensureFts(db);
   schemaReady.add(db);
   return { fts };
@@ -776,6 +799,33 @@ export class ChatHistory {
   }
 
   /**
+   * Count one events page that did not fully decrypt. The cursor stays put.
+   * The count is stored so a restart does not begin the paid reads again at zero.
+   */
+  noteMediaBackfillUndecrypted(conversationId: string, nowIso = new Date().toISOString()): number {
+    if (!this.enabled || !conversationId) return 0;
+    ensureChatHistorySchema(this.db);
+    this.db
+      .prepare(
+        `UPDATE chat_media_backfill
+         SET undecrypted_attempts = undecrypted_attempts + 1, updated_at = ?
+         WHERE conversation_id = ?`,
+      )
+      .run(nowIso, conversationId);
+    const row = this.db
+      .prepare("SELECT undecrypted_attempts AS n FROM chat_media_backfill WHERE conversation_id = ?")
+      .get(conversationId) as { n: number } | undefined;
+    return row?.n ?? 0;
+  }
+
+  resetMediaBackfillUndecrypted(conversationId: string): void {
+    if (!this.enabled || !mediaBackfillTable(this.db)) return;
+    this.db
+      .prepare("UPDATE chat_media_backfill SET undecrypted_attempts = 0 WHERE conversation_id = ?")
+      .run(conversationId);
+  }
+
+  /**
    * Record that this decrypted message has a media marker and no download hash.
    * A saved, pending, or failed row is left as it is. Returns true when inserted.
    */
@@ -1240,6 +1290,170 @@ export class ChatHistory {
          ORDER BY COALESCE(ts_ms, 0) ASC, id ASC`,
       )
       .all(conversationId) as ChatHistoryMembershipRow[];
+  }
+
+  /** Newest first. One group. Deleted rows are skipped. */
+  searchText(conversationId: string, words: string[], limit: number): ChatHistoryMessageRow[] {
+    if (!this.enabled || limit <= 0) return [];
+    const tokens = words
+      .map((word) => word.trim().toLowerCase().replace(/"/g, ""))
+      .filter((word) => word.length > 0)
+      .slice(0, 8);
+    if (tokens.length === 0) return [];
+    const cap = Math.min(20, Math.floor(limit));
+    if (this.fts) {
+      const match = tokens.map((word) => `"${word}"`).join(" AND ");
+      try {
+        return this.db
+          .prepare(
+            `SELECT m.* FROM chat_history_messages m
+             JOIN chat_history_fts ON chat_history_fts.rowid = m.id
+             WHERE chat_history_fts MATCH ?
+               AND m.conversation_id = ?
+               AND m.deleted_in_x_at IS NULL
+             ORDER BY COALESCE(m.ts_ms, 0) DESC, m.id DESC
+             LIMIT ?`,
+          )
+          .all(match, conversationId, cap) as ChatHistoryMessageRow[];
+      } catch {
+        // Bad tokens fall through to LIKE.
+      }
+    }
+    return this.likeMessages(conversationId, tokens, cap, false);
+  }
+
+  /** Phrase match in one group. Newest first. Deleted rows are skipped. */
+  searchPhrase(conversationId: string, phrase: string, limit: number): ChatHistoryMessageRow[] {
+    if (!this.enabled || limit <= 0) return [];
+    const cleaned = phrase.trim().toLowerCase().replace(/"/g, "");
+    if (!cleaned) return [];
+    const cap = Math.min(20, Math.floor(limit));
+    if (this.fts) {
+      try {
+        return this.db
+          .prepare(
+            `SELECT m.* FROM chat_history_messages m
+             JOIN chat_history_fts ON chat_history_fts.rowid = m.id
+             WHERE chat_history_fts MATCH ?
+               AND m.conversation_id = ?
+               AND m.deleted_in_x_at IS NULL
+             ORDER BY COALESCE(m.ts_ms, 0) DESC, m.id DESC
+             LIMIT ?`,
+          )
+          .all(`"${cleaned}"`, conversationId, cap) as ChatHistoryMessageRow[];
+      } catch {
+        // Fall through to LIKE.
+      }
+    }
+    return this.likeMessages(conversationId, [cleaned], cap, true);
+  }
+
+  /**
+   * Oldest first, for catch-up. The limit keeps the newest rows in the window,
+   * then this returns them in chronological order.
+   */
+  messagesSince(
+    conversationId: string,
+    sinceMs: number,
+    limit: number,
+    excludeMessageId?: string,
+  ): ChatHistoryMessageRow[] {
+    if (!this.enabled || limit <= 0) return [];
+    return this.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT * FROM chat_history_messages
+           WHERE conversation_id = ?
+             AND ts_ms >= ?
+             AND deleted_in_x_at IS NULL
+             AND (? IS NULL OR message_id != ?)
+           ORDER BY ts_ms DESC, id DESC
+           LIMIT ?
+         )
+         ORDER BY ts_ms ASC, id ASC`,
+      )
+      .all(
+        conversationId,
+        sinceMs,
+        excludeMessageId ?? null,
+        excludeMessageId ?? null,
+        Math.min(200, Math.floor(limit)),
+      ) as ChatHistoryMessageRow[];
+  }
+
+  /** Timestamp of this sender's previous stored message, excluding one id. */
+  previousOwnMessageAt(
+    conversationId: string,
+    senderId: string,
+    beforeMs: number,
+    excludeMessageId?: string,
+  ): number | undefined {
+    if (!this.enabled) return undefined;
+    const row = this.db
+      .prepare(
+        `SELECT ts_ms AS ts_ms FROM chat_history_messages
+         WHERE conversation_id = ?
+           AND sender_id = ?
+           AND ts_ms IS NOT NULL
+           AND ts_ms <= ?
+           AND (? IS NULL OR message_id != ?)
+           AND deleted_in_x_at IS NULL
+         ORDER BY ts_ms DESC, id DESC
+         LIMIT 1`,
+      )
+      .get(
+        conversationId,
+        senderId,
+        beforeMs,
+        excludeMessageId ?? null,
+        excludeMessageId ?? null,
+      ) as { ts_ms: number } | undefined;
+    return row?.ts_ms;
+  }
+
+  messageByKeys(conversationId: string, keys: readonly string[]): ChatHistoryMessageRow | undefined {
+    if (!this.enabled) return undefined;
+    const unique = [...new Set(keys.map((key) => key.trim()).filter(Boolean))];
+    for (const key of unique) {
+      const row = this.db
+        .prepare(
+          `SELECT * FROM chat_history_messages
+           WHERE conversation_id = ?
+             AND deleted_in_x_at IS NULL
+             AND (message_id = ? OR sequence_id = ? OR raw_sequence_id = ?)
+           LIMIT 1`,
+        )
+        .get(conversationId, key, key, key) as ChatHistoryMessageRow | undefined;
+      if (row?.text?.trim()) return row;
+    }
+    return undefined;
+  }
+
+  private likeMessages(
+    conversationId: string,
+    parts: string[],
+    limit: number,
+    phrase: boolean,
+  ): ChatHistoryMessageRow[] {
+    const clauses = ["conversation_id = ?", "deleted_in_x_at IS NULL"];
+    const params: (string | number)[] = [conversationId];
+    const needles = phrase ? [parts.join(" ")] : parts;
+    for (const part of needles) {
+      const like = `%${escapeLike(part)}%`;
+      clauses.push(
+        "(lower(text) LIKE ? ESCAPE '\\' OR lower(ifnull(original_text, '')) LIKE ? ESCAPE '\\')",
+      );
+      params.push(like, like);
+    }
+    params.push(limit);
+    return this.db
+      .prepare(
+        `SELECT * FROM chat_history_messages
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY COALESCE(ts_ms, 0) DESC, id DESC
+         LIMIT ?`,
+      )
+      .all(...params) as ChatHistoryMessageRow[];
   }
 
   private appendMessage(event: DmEvent, senderLabel?: string): boolean {

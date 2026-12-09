@@ -136,7 +136,7 @@ export function decideStreamLiveness(options: {
     return {
       action: "reconnect",
       kind: "recycle",
-      reason: `stream stale: recycling connection after ${Math.round((now - connectedAt) / 1000)}s, reconnecting`,
+      reason: `stream recycle: planned reconnect after ${Math.round((now - connectedAt) / 1000)}s`,
     };
   }
   return { action: "ok", reason: "" };
@@ -246,7 +246,8 @@ export function startStreamLivenessSupervisor(
     if (decision.kind === "byte-stale") {
       byteStaleLatch = state.lastByteAt ?? state.connectedAt ?? at;
     }
-    warn(decision.reason);
+    if (decision.kind === "recycle") info(decision.reason);
+    else warn(decision.reason);
     try {
       deps.onReconnect(decision);
     } catch (error) {

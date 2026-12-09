@@ -34,6 +34,7 @@ import {
   type XClient,
 } from "./client.js";
 import { openDedicatedActivityStream } from "../chat/activity-connection.js";
+import { API_FETCH_BYTES_TIMEOUT_MS, fetchWithTransientRetry } from "./fetch-retry.js";
 import {
   accessTokenNeedsRefresh,
   clearReauthMarker,
@@ -123,6 +124,8 @@ export class LiveXClient implements XClient {
   private shuttingDown = false;
   /** False after X rejects `backfill_minutes` for this app. */
   private activityBackfillAllowed = true;
+  /** Runs before exit 75. Must not throw a token or a request URL. */
+  private onReauth?: () => Promise<void> | void;
 
   constructor(options: LiveClientOptions) {
     this.tokens = options.tokens;
@@ -139,6 +142,16 @@ export class LiveXClient implements XClient {
   /** SIGTERM: do not start another refresh. An in-flight one is allowed to finish. */
   beginShutdown(): void {
     this.shuttingDown = true;
+  }
+
+  /** Operator alert before the re-auth exit. The hook must not log secrets. */
+  setOnReauth(hook: (() => Promise<void> | void) | undefined): void {
+    this.onReauth = hook;
+  }
+
+  /** Expiry only. The access token is not included. */
+  tokenExpiresAtMs(): number | undefined {
+    return this.tokens.expiresAtMs;
   }
 
   /** Resolves when the in-flight refresh finishes, or after `timeoutMs`. */
@@ -762,7 +775,7 @@ export class LiveXClient implements XClient {
       init.body = JSON.stringify(options.json);
     }
 
-    const response = await fetch(url, init);
+    const response = await fetchWithTransientRetry(url, init);
     if (response.status === 401 && !appBearer && options.retryAuth !== false) {
       await this.refreshAccessToken();
       return this.request<T>(pathname, { ...options, retryAuth: false });
@@ -808,10 +821,10 @@ export class LiveXClient implements XClient {
   private async requestBytes(pathname: string, maxBytes?: number, retryAuth = true): Promise<Uint8Array> {
     await this.ensureFreshToken();
     const url = new URL(pathname, API_BASE);
-    const response = await fetch(url, {
+    const response = await fetchWithTransientRetry(url, {
       method: "GET",
       headers: { Authorization: `Bearer ${this.tokens.accessToken}` },
-    });
+    }, { timeoutMs: API_FETCH_BYTES_TIMEOUT_MS });
     if (response.status === 401 && retryAuth) {
       await response.body?.cancel().catch(() => undefined);
       await this.refreshAccessToken();
@@ -901,6 +914,13 @@ export class LiveXClient implements XClient {
           );
         }
         log.error(REAUTH_LOG_LINE);
+        if (this.onReauth) {
+          try {
+            await this.onReauth();
+          } catch {
+            log.warn("Re-auth alert failed");
+          }
+        }
         this.exitProcess(REAUTH_EXIT_CODE);
       }
       const next: TokenSet = {

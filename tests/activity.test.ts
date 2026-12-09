@@ -22,7 +22,13 @@ import {
 } from "../src/chat/activity-subscribe.js";
 import { startActivityWebhook } from "../src/chat/activity-webhook.js";
 import type { ChatCipher, DecryptedEvent, LoadedChatIdentity } from "../src/chat/cipher.js";
-import { DECRYPT_WARN_INTERVAL_MS, logDecryptErrors, resetDecryptWarningWindow } from "../src/chat/decrypt-log.js";
+import {
+  DECRYPT_SIGNING_KEY_WARN_INTERVAL_MS,
+  DECRYPT_WARN_INTERVAL_MS,
+  logCollapsedWarning,
+  logDecryptErrors,
+  resetDecryptWarningWindow,
+} from "../src/chat/decrypt-log.js";
 import type { ChatHttp, RawChatEventsPage } from "../src/chat/http.js";
 import { ChatService } from "../src/chat/service.js";
 import { Store } from "../src/store.js";
@@ -748,6 +754,25 @@ describe("decrypt warning rate limit", () => {
     expect(warn).toHaveBeenCalledTimes(1);
     vi.setSystemTime(Date.now() + DECRYPT_WARN_INTERVAL_MS);
     logDecryptErrors(GROUP, { c: "version 1790176607769 missing" });
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(String(warn.mock.calls[1]?.[0])).toContain("suppressed");
+  });
+
+  it("collapses no-signing-key errors for much longer than other decrypt errors", () => {
+    resetDecryptWarningWindow();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-09-23T12:00:00.000Z"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    logDecryptErrors(GROUP, { a: "signature missing or no matching signing key" });
+    expect(warn).not.toHaveBeenCalled();
+    logCollapsedWarning("g\0sender\0no-signing-key", "Chat decrypt failed: no signing key.", DECRYPT_SIGNING_KEY_WARN_INTERVAL_MS);
+    logCollapsedWarning("g\0sender\0no-signing-key", "Chat decrypt failed: no signing key.", DECRYPT_SIGNING_KEY_WARN_INTERVAL_MS);
+    expect(warn).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(Date.now() + 60_000);
+    logCollapsedWarning("g\0sender\0no-signing-key", "Chat decrypt failed: no signing key.", DECRYPT_SIGNING_KEY_WARN_INTERVAL_MS);
+    expect(warn).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(Date.now() + DECRYPT_SIGNING_KEY_WARN_INTERVAL_MS);
+    logCollapsedWarning("g\0sender\0no-signing-key", "Chat decrypt failed: no signing key.", DECRYPT_SIGNING_KEY_WARN_INTERVAL_MS);
     expect(warn).toHaveBeenCalledTimes(2);
     expect(String(warn.mock.calls[1]?.[0])).toContain("suppressed");
   });

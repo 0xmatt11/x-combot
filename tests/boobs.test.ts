@@ -905,10 +905,11 @@ describe("fetchAdultImage", () => {
         headers: { "content-type": "image/jpeg" },
       }),
     );
-    expect(await fetchAdultImage("http://i.redd.it/a.jpg", fetchImpl)).toBeUndefined();
-    expect(await fetchAdultImage("https://cdn.example/teen/a.jpg", fetchImpl)).toBeUndefined();
+    const lookup = async () => ["203.0.113.10"];
+    expect(await fetchAdultImage("http://i.redd.it/a.jpg", fetchImpl, { lookup })).toBeUndefined();
+    expect(await fetchAdultImage("https://cdn.example/teen/a.jpg", fetchImpl, { lookup })).toBeUndefined();
     expect(fetchImpl).not.toHaveBeenCalled();
-    const image = await fetchAdultImage(SAFE_URL, fetchImpl);
+    const image = await fetchAdultImage(SAFE_URL, fetchImpl, { lookup });
     expect(image?.mimeType).toBe("image/jpeg");
     expect(image?.bytes.byteLength).toBe(3);
   });

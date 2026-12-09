@@ -19,6 +19,7 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 ### Internal
 
 - Reliability: a failed update returns to the last good version and is not tried again until a newer commit is published.
+- This tree stays at v1.0.0 and includes the owner console, backup command, and season boards.
 
 ## v1.0.0 - 2026-12-09
 

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { API_FETCH_ATTEMPTS } from "../src/x/fetch-retry.js";
 import {
   CHAT_MESSAGE_EVENT_FIELDS,
   CREDITS_DEPLETED_BACKOFF_MS,
@@ -462,7 +463,7 @@ describe("DM image attach", () => {
         const path = String(url);
         if (path.endsWith("/2/media/upload/initialize")) {
           inits += 1;
-          if (inits === 2) return new Response("nope", { status: 500 });
+          if (inits > 1 && inits <= 1 + API_FETCH_ATTEMPTS) return new Response("nope", { status: 500 });
           return new Response(JSON.stringify({ data: { id: String(inits) } }), {
             status: 200,
             headers: { "content-type": "application/json" },
@@ -500,8 +501,8 @@ describe("DM image attach", () => {
     expect(result.messages).toHaveLength(3);
     expect(messageBodies).toEqual([
       { attachments: [{ media_id: "1" }] },
-      { attachments: [{ media_id: "3" }] },
-      { attachments: [{ media_id: "4" }] },
+      { attachments: [{ media_id: "5" }] },
+      { attachments: [{ media_id: "6" }] },
     ]);
   });
 });

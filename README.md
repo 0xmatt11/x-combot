@@ -174,7 +174,7 @@ Discovery in `all` mode:
 - **Inbox.** `GET /2/chat/conversations` lists groups the account is already in. The first pass reads up to 3 pages of 50. Later refreshes read one page. The refresh is **1 minute** without Activity and **10 minutes** when Activity is on. A 404 or 410 disables inbox listing; Activity and already-watermarked groups remain. A 429 or 402 backs off and does not also pull every group's events in that tick.
 - Once more than 8 groups are known, each catch-up tick reads newly seen groups first, then a rotating handful (8 reads per tick). An allowlist, and any set of 8 or fewer, is polled in full every tick.
 
-A catch-up poll that gets **404 not-a-participant** (or conversation-not-found) stops reading that group for 6 hours. The skip is in memory for this process. Inbox discovery still runs on its usual interval and clears the skip when that group is listed again. An Activity event for the same group checks membership before decrypt. `chat.received` and `chat.sent` do this on the push itself: a successful member read clears the skip and that event is handled immediately, including when the bot was removed and then added back. If X still says this account is not a participant, the 6-hour poll skip stays and further Activity events wait 60 seconds before another membership check, so a removed group is not looked up on every push. A join or member signal with no ciphertext still registers the group and clears the skip; the catch-up poll does the next read.
+A catch-up poll that gets **404 not-a-participant** (or conversation-not-found) stops reading that group for 6 hours. The skip is in memory for this process. The inbox keeps listing a group this account has left, so a later inbox refresh does not clear the skip or repeat the warning. An Activity event for the same group checks membership before decrypt. `chat.received` and `chat.sent` do this on the push itself: a successful member read clears the skip and that event is handled immediately, including when the bot was removed and then added back. If X still says this account is not a participant, the 6-hour poll skip stays and further Activity events wait 60 seconds before another membership check, so a removed group is not looked up on every push. A join or member signal with no ciphertext still registers the group and clears the skip; the catch-up poll does the next read.
 
 The first sight of a group **seeds a watermark and does not replay history**. Restarting does not replay: known groups are remembered from `chat_events:<id>` watermarks. Allowlist mode polls the allowlist only; remembered ids outside that list are not picked up.
 
@@ -254,7 +254,7 @@ Late replies were not a stalled HTTP/2 window. chat-xdk `decryptEvents` checks e
 - A catch-up poll that handles a message the stream should already have delivered (created after the socket connected, and older than `ACTIVITY_STREAM_MISS_GRACE_MS`, default 15000) reconnects immediately. The same message is handled once: Activity and the poll share `processed_events` (event id, sequence id, aliases).
 - `ACTIVITY_STREAM_HEALTH_LOG_MS` (default 180000) logs seconds since the last event, the last keepalive, the last poll, the poll interval, and the event-loop delay p99 and max for that window. A p99 or max over 2 seconds is also warned. `0` turns the line off.
 
-The log line is `stream stale: no bytes for Xs, reconnecting` (or the poll-miss / recycle wording). Reconnect uses the same backoff as a dropped socket. A message both paths see is not processed twice.
+The log line is `stream stale: no bytes for Xs, reconnecting` when the socket is actually quiet, or the poll-miss wording, both at WARN. The planned 30-minute recycle is INFO: `stream recycle: planned reconnect after Xs`. Reconnect uses the same backoff as a dropped socket. A message both paths see is not processed twice.
 
 **Webhook**
 
@@ -352,7 +352,7 @@ If X Chat rate-limits `!ask`, `@bot`, `!summarize`, or `!analyze`, the bot says 
 
 `!admin` is the admin list for the owner, `ADMIN_IDS`, and per-group admins. Anyone else gets the same deny as other mod commands. `/admin` is the same. `!admin add` and `!admin remove` still change the allowlist.
 
-Admins are `BOT_OWNER_ID`, anyone in `ADMIN_IDS`, and users added with `!admin add` for that group. `BOT_USER_ID` is not an admin by itself. `!help` does not list the commands below. Bare `!admin` shows a short list to an admin or the owner. Anyone else gets `That command is limited to configured admins.` This table is the full reference. `!auth`, `!status`, `!version`, `!update`, `!rollback`, `!updates`, and `!announce` are owner-only: only `BOT_OWNER_ID` can send them. Anyone else, including `ADMIN_IDS` and per-group admins, is ignored.
+Admins are `BOT_OWNER_ID`, anyone in `ADMIN_IDS`, and users added with `!admin add` for that group. `BOT_USER_ID` is not an admin by itself. `!help` does not list the commands below. Bare `!admin` shows a short list to an admin or the owner. Anyone else gets `That command is limited to configured admins.` This table is the full reference. `!auth`, `!status`, `!ops`, `!backup`, `!halloffame all`, `!version`, `!update`, `!rollback`, `!updates`, and `!announce` are owner-only: only `BOT_OWNER_ID` can send them. Anyone else, including `ADMIN_IDS` and per-group admins, is ignored.
 
 | Command | Behavior |
 | --- | --- |
@@ -363,6 +363,9 @@ Admins are `BOT_OWNER_ID`, anyone in `ADMIN_IDS`, and users added with `!admin a
 | `!rollback` / `!rollback 1.1.0` | Owner only. Queues a rollback to the previous saved build, or to a version or commit that is still saved. A rollback pauses automatic updates |
 | `!updates pause` / `!updates resume` | Owner only. Pause or resume automatic updates |
 | `!announce on` / `off` / `preview` | Owner only. Group release notes are on by default. Preview shows the public text and does not post it |
+| `!ops` | Owner only. Same summary as the console screen: uptime, stream, disk, and errors. No secrets |
+| `!backup` | Owner only. Runs the configured backup command and reports success or failure |
+| `!halloffame all` | Owner only. Past season winners in every group |
 | `!warn @user [reason]` | Count a warning. At the limit: soft-mute and notify admins |
 | `!warns @user` | Show the count |
 | `!unwarn @user` | Remove one warning |
@@ -1005,7 +1008,7 @@ Each row stores the message id, sequence id, sender id, `@handle` or display nam
 
 Pictures and other inline attachments (video, audio, gif, file) are also written to disk. `CHAT_MEDIA_BACKUP_ENABLED` defaults to on, and it does nothing when chat history is off. Files go in `data/chat-media/<conversation_id>/<YYYY-MM-DD>/<message_id>-<n>.<ext>` next to the database (`YYYY-MM-DD` is UTC). `<n>` starts at 1. Each file is mode `0600`, and the directory is mode `0700`. The path is stored in `chat_history_media`, linked to that message. A poll re-pull, a restart, or the bot's own send does not write the file twice. The bot's own pictures, video, and voice notes are copied from the bytes it just posted, so those do not wait on a download. Other people's files are downloaded with `GET /2/chat/media/{id}/{media_hash_key}` and decrypted with chat-xdk 0.8.1. A file on a v1 message (`contents_encryption_version`) is opened with `decryptFile` and the raw event. A file sealed under the conversation key still opens with `decryptFileWithKey`. The attachment is recorded as pending when the message is stored, before the download runs, so a restart during a rate-limit pause resumes it. A file that cannot be fetched, or one over the size cap, is marked failed and is not retried. An attachment with no download hash, such as a legacy media URL, still keeps the short marker on the message and is marked `no_hash`. That work is queued after the message is stored. It does not block or fail message handling. A 429 or 402 pauses the queue for the retry-after, and it also waits while a public_keys backoff is already open. Other failures retry with backoff, then log one warning. `CHAT_MEDIA_BACKUP_MAX_BYTES` is an optional plaintext cap; unset means no cap, and a larger file is skipped. This is not a chat command. `!help all` notes that older attachments are saved.
 
-Messages saved before that backup existed only have the short marker. The hash was not stored, and the transcript walk does not visit those pages again, so the file was never downloaded. `CHAT_MEDIA_BACKFILL_ENABLED` defaults to on. On startup the log counts messages that have media and no file yet (`remaining`) plus file rows by status (`saved`, `pending`, `failed`, `no_hash`, `unavailable`). After each successful Chat poll, once the transcript walk has nothing left to fetch, the bot reads one older events page and saves photos, videos, GIFs, audio, and other attachments the same way as new ones. A 429 or 402 on that read uses the history backoff and resumes from the saved cursor. A download 429 or 402 pauses the queue, and the next page waits until that pause ends. A restart continues the cursor and any `pending` row. A file already on disk is not written twice. An attachment that still has no hash is marked `no_hash` and is not retried. A message that never appears on a fully decrypted events list is marked `unavailable` when the walk finishes. A page that did not fully decrypt stays on the cursor and is tried again, so those attachments are not marked unavailable. A finished catch-up starts again when a new message has a media marker and no media row. `no_hash` and `unavailable` rows do not start another walk. A download X rejects (including 404) stays `failed`. Each page logs `Chat media backfill` with the conversation, pages, queued, no_hash, unavailable, remaining, and done. `false` turns the catch-up off. New attachments are still saved. It does not run on the message path.
+Messages saved before that backup existed only have the short marker. The hash was not stored, and the transcript walk does not visit those pages again, so the file was never downloaded. `CHAT_MEDIA_BACKFILL_ENABLED` defaults to on. On startup the log counts messages that have media and no file yet (`remaining`) plus file rows by status (`saved`, `pending`, `failed`, `no_hash`, `unavailable`). After each successful Chat poll, once the transcript walk has nothing left to fetch, the bot reads one older events page and saves photos, videos, GIFs, audio, and other attachments the same way as new ones. A 429 or 402 on that read uses the history backoff and resumes from the saved cursor. A download 429 or 402 pauses the queue, and the next page waits until that pause ends. A restart continues the cursor and any `pending` row. A file already on disk is not written twice. An attachment that still has no hash is marked `no_hash` and is not retried. A message that never appears on a fully decrypted events list is marked `unavailable` when the walk finishes. A page that did not fully decrypt stays on the cursor and is tried again, so those attachments are not marked unavailable on the first failure. After `CHAT_MEDIA_BACKFILL_DECRYPT_ATTEMPTS` undecrypted pages (default 5, stored on the backfill row), the remaining files are marked unavailable and that chat is not read again for this catch-up. A finished catch-up starts again when a new message has a media marker and no media row. `no_hash` and `unavailable` rows do not start another walk. A download X rejects (including 404) stays `failed`. Each page logs `Chat media backfill` with the conversation, pages, queued, no_hash, unavailable, remaining, and done. `false` turns the catch-up off. New attachments are still saved. It does not run on the message path.
 
 Nothing is pruned unless an operator sets a cap. `CHAT_HISTORY_MAX_MESSAGES` and `CHAT_HISTORY_MAX_DAYS` default to unset, which is `0` and means unlimited. A positive value is an opt-in limit, applied at startup and once an hour. `0` on either variable leaves that dimension uncapped. The LLM tail is a `LIMIT` query, not a full-table load.
 
@@ -1092,6 +1095,9 @@ Questions are also searched locally (keyword, `@sender`, and today / yesterday /
 | `CHAT_MEDIA_BACKUP_ENABLED` | Default true. Save decrypted Chat attachments under `data/chat-media`. `false` turns that off. Does nothing when chat history is off. Not a chat command |
 | `CHAT_MEDIA_BACKUP_MAX_BYTES` | Optional. Unset means no size cap. A positive byte count skips larger plaintext files |
 | `CHAT_MEDIA_BACKFILL_ENABLED` | Default true. Save attachments from messages stored before backup, one events page per poll after the transcript walk is idle. `false` leaves those older files alone. New attachments are still saved. Not a chat command |
+| `CHAT_MEDIA_BACKFILL_DECRYPT_ATTEMPTS` | Default 5. Undecrypted catch-up pages for one chat before the remaining files are marked unavailable. Whole number from 1 to 100 |
+| `LOG_TZ` | IANA zone for log timestamps, such as `America/New_York`. Unset uses the system zone. The stamp keeps a numeric offset |
+| `X_COMBOT_SKIP_BACKLOG` | Set to `1` to re-seed each stored Chat watermark at the newest message on the first poll of this process. Unset replays from the stored watermark |
 | `TOKEN_PATH` | Default `data/tokens.json` |
 
 `config/default.yaml` holds welcome and leave text (leave is on), rules, public help (including `!imagine`, `!video`, `!voice`, `!troll`, `!roast`, and `!linkroast`; admin commands are `admin_help`, shown by `!admin`), flood (off by default: `max_messages: 0` disables it; `window_ms` stays 8000 and `mute_ms` stays 300000 so a group can turn it back on with `!set flood_max_messages` above 0), warn limit (3, then a 1-hour mute), keyword and regex filters, poll interval, Activity catch-up, LLM context and rate limits (8 calls per user per conversation per minute), XP, and the adult-image switch (off). Imagine backend, Chrome profile, CDP URL, model, aspect ratio, `BOOBS_IMAGE_PROVIDER`, `BOOBS_IMAGINE_APP`, the public CDN URLs (including `BOOBS_IMAGINE_PUBLIC_BOOTY_URLS` and the three per-command video URL lists), the video model, duration, aspect ratio, and resolution, and the voice language are env-only. `!voice` personas are fixed in the bot. Per-conversation `!set` values are stored in SQLite and merged on top. Chat message edits are stored and are not commands. Reaction removals and typing indicators are dropped. A reaction-add is used for XP only; it is not filtered or deleted.
@@ -1100,13 +1106,15 @@ SQLite also holds warns, notes, mutes, flood timestamps, processed event ids, wa
 
 ## Production deployment
 
-The bot runs on a small host as a systemd service under its own account. A supervisor script restarts it after a crash, and a console on the attached monitor shows that log. Details and the install layout are in [docs/OPERATIONS.md](docs/OPERATIONS.md). That document also covers automatic updates, version numbers, nightly encrypted backups, log rotation, the host firewall, image generation staying off until enabled, and optional private alerts.
+The bot runs on a small host as a systemd service under its own account. A supervisor script restarts it after a crash, and a console on the attached monitor shows that log. The unit and the supervisor are in [docs/pi.md](docs/pi.md). Automatic updates, version numbers, nightly encrypted backups, log rotation, the host firewall, image generation staying off until enabled, and optional private alerts are in [docs/OPERATIONS.md](docs/OPERATIONS.md). The console, digests, and seasons are below.
 
 ## Operations
 
-The live process is `scripts/run-live.sh`. It writes `/tmp/x-combot.pid`, appends to `logs/bot.log`, and restarts the bot after a crash (5 seconds, then up to 60). Stop it with `kill "$(cat /tmp/x-combot.pid)"`.
+The live process is `scripts/run-live.sh`. It writes `/tmp/x-combot.pid`, appends to `logs/bot.log`, and restarts the bot after a crash (5 seconds, then up to 60). Stop it with `kill "$(cat /tmp/x-combot.pid)"`. SIGTERM exits the supervisor after it stops the bot. It does not start another copy. A Raspberry Pi unit should use `Restart=on-failure` so systemd restarts the supervisor only when the supervisor itself fails. See [docs/pi.md](docs/pi.md).
 
-On SIGTERM the bot does not start a new token refresh. A refresh that is already in flight gets up to 5 seconds to finish writing `data/tokens.json` before the process exits. The supervisor sends SIGTERM and waits `TERM_GRACE_SEC` (default 15 seconds) before SIGKILL, both when the hang watchdog stops a frozen bot and when the supervisor itself is stopping. That wait used to be 10 one-second checks.
+On SIGTERM the bot does not start a new token refresh. A refresh that is already in flight gets up to 5 seconds to finish writing `data/tokens.json` before the process exits. The supervisor sends SIGTERM and waits `TERM_GRACE_SEC` (default 15 seconds) before SIGKILL, both when the hang watchdog stops a frozen bot and when the supervisor itself is stopping. That wait used to be 10 one-second checks. The bot also closes the Activity stream and the database before it exits. An unhandled rejection exits 90. An uncaught exception exits 91. Exit 76 asks for a self-heal restart. The supervisor restarts 76, 90, and 91. Exit 75 is still the expired login and waits.
+
+X API and OAuth token calls time out (20 seconds for JSON, 60 seconds for a media body) and retry a transient 5xx up to 3 times with jitter. A thrown timeout is retried for GET only, so a lost token-refresh response is not sent again. 401, 402, and 429 are unchanged.
 
 Exit code `75` means the X login expired. The supervisor logs that it is not restarting and waits for re-auth instead of the usual crash backoff. Manual check, from a temp directory with the supervisor stopped: `X_COMBOT_SUPERVISOR_TEST=wait-for-reauth X_COMBOT_REAUTH_POLL_SEC=1 X_COMBOT_TOKEN_FILE=/tmp/tokens.json X_COMBOT_REAUTH_MARKER=/tmp/reauth-needed X_COMBOT_LOG=/tmp/bot.log ./scripts/run-live.sh` stays up while the marker exists and the token file is unchanged, then returns after the token file changes or the marker is removed. `tests/run-live-reauth.test.ts` covers that wait.
 
@@ -1148,7 +1156,7 @@ A date with no clock time is that calendar day in `America/New_York`. `--until 2
 
 Host boot runs `scripts/boot-start.sh` from the `start-sand-box` hook. Boot lines go to `/tmp/x-combot-boot.log`. From the repo root, install or refresh that hook with `sudo ./scripts/install-box-boot-hook.sh`. If an image refresh removes the hook marker, boot logs a warning with that command. It does not run sudo.
 
-An image refresh can keep the repo, `data/`, and `.env`, and drop `node_modules/`. Before the bot starts, `scripts/ensure-deps.sh` (from both launchers) runs `npm ci --no-audit --no-fund` when `node_modules/.bin/tsx` is missing, or when `node_modules/.package-lock.json` is older than `package-lock.json` or its installed packages differ. If `npm ci` fails, it tries `npm install --no-audit --no-fund` once. If that fails, it logs the npm exit code and exits non-zero. It does not retry in a loop. `/tmp/x-combot-npm-ci.lock` keeps a second launcher from installing at the same time. One line is written before the install and one after, to the boot log and `logs/bot.log`. The launchers do not read or print `.env`. `tests/ensure-deps.test.ts` covers the missing-`tsx` path with a stub `npm`.
+An image refresh can keep the repo, `data/`, and `.env`, and drop `node_modules/`. Before the bot starts, `scripts/ensure-deps.sh` (from both launchers) runs `npm ci --no-audit --no-fund` when `node_modules/.bin/tsx` is missing, or when an installed package version differs from `package-lock.json`. Optional packages that are not installed for this platform, dev-only packages that are absent, lockfile mtime, and `node_modules/.package-lock.json` do not cause an install. If the registry is unreachable and `tsx` is already usable, startup continues without deleting `node_modules`. If `npm ci` fails, it tries `npm install --no-audit --no-fund` once. If that fails and `tsx` is still missing, it logs the npm exit code and exits non-zero. If `tsx` is still there, it logs a warning and starts. It does not retry in a loop. `/tmp/x-combot-npm-ci.lock` keeps a second launcher from installing at the same time. One line is written before the install and one after, to the boot log and `logs/bot.log`. The launchers do not read or print `.env`. `tests/ensure-deps.test.ts` covers the missing-`tsx` path with a stub `npm`.
 
 A VM pause can leave `tsx src/index.ts` alive with a dead Activity socket and a Chat poll that never runs again. The process writes `/tmp/x-combot.heartbeat` every 60s (`HANG_HEARTBEAT_MS`, `HANG_HEARTBEAT_FILE`). A gap over 3 minutes (`HANG_WALL_JUMP_MS`) is treated as a resume. A stream with no bytes or keepalive for 5 minutes (`HANG_STREAM_STALE_MS`) is treated as dead. The stream supervisor reconnects first, after `ACTIVITY_STREAM_BYTE_STALE_MS` (default 60 seconds) with no bytes at all. Keepalives keep both clocks fresh. Either a byte-dead socket or a wall-clock jump closes and reopens the Activity stream and schedules the Chat poll immediately. That catch-up is one history read of the most recently active encrypted group (`CHAT_WAKE_MAX_GROUPS`, default 1). The other groups stay on the normal poll rotation. It skips commands older than `CHAT_WAKE_COMMAND_MAX_AGE_MINUTES` (default 30). The first 429 or 402 sets the existing rate-limit backoff and does not call X again until that wait ends. A backoff already running skips the read. See [Poll, Activity, watermarks](#poll-activity-watermarks). If the stream still has no bytes 3 minutes later (`HANG_RECONNECT_GRACE_MS`), the process logs one warning and exits non-zero so `run-live.sh` starts it again. That exit is limited to once per 30 minutes (`HANG_RESTART_COOLDOWN_MS`), recorded in `/tmp/x-combot.last-restart` (`HANG_RESTART_STAMP`). Inside the cap, it keeps reconnecting. The supervisor is the backstop when the event loop itself is frozen: after a 5 minute grace (`HANG_GRACE_SEC`) it checks the heartbeat every 60s (`HANG_CHECK_SEC`) and, if the file is older than 10 minutes (`HANG_STALE_SEC`), sends SIGTERM, waits `TERM_GRACE_SEC` (default 15s), then SIGKILL, using the same stamp. A second kill inside the cap is logged and skipped. Manual check: after the grace window, `touch -d '15 min ago' /tmp/x-combot.heartbeat` and confirm one restart warning in `logs/bot.log`. Touch it again within 30 minutes and confirm the suppression warning. `tests/hang-watchdog.test.ts` covers the in-process decisions.
 
@@ -1199,7 +1207,8 @@ scripts/history-export.ts # operator export (`npm run history:export`), not a ch
 scripts/imagine.ts        # operator on/off for !imagine and !video (`npm run imagine`)
 scripts/run-live.sh       # live supervisor (pidfile, bot.log, restart backoff)
 scripts/boot-start.sh     # boot hook launcher
-scripts/ensure-deps.sh    # npm ci when tsx or the installed lockfile is missing or stale
+scripts/ensure-deps.sh    # npm ci when tsx is missing or an installed version differs
+scripts/x-combot.service  # example systemd unit (placeholders; see docs/pi.md)
 scripts/install-box-boot-hook.sh
 scripts/xcombot-update.ts  # update/rollback CLI used by the timer, not by the bot process
 scripts/release.ts         # stamp CHANGELOG and tag vX.Y.Z (`npm run release -- minor|patch`)
@@ -1218,6 +1227,98 @@ Tests use `MockXClient` and `MockLlmClient`. Production uses `fetch` against `ht
 - Chat delete needs a sequence id. `delete_for_all` removes any message when this account is a group admin. `!purge <n>` deletes n live messages, newest first (hard cap 100), skips ids already deleted, and also deletes the command line. A rate limit stops the purge and is what the reply reports. Command cleanup does not retry an id already stamped deleted, and it stops when the bot is no longer a member of the group.
 - The local key file is unencrypted identity material. Do not log or commit it.
 - chat-xdk wraps one public key version per user (the newest in the list). One rotate cannot wrap every historical key for the same user.
+
+## Console, alerts, digests, seasons
+
+These switches live in `config/default.yaml` under `ops:` and can be overridden with environment variables. Tokens are environment-only. Do not commit them.
+
+`!summarize` was already implemented. It recaps stored history through the configured LLM. `!catchup` (also `!summarize me`) is the new variant: messages since the caller last spoke, or the last `OPS_CATCHUP_HOURS` (default 12). An explicit `!catchup 4` uses that many hours. Input is capped (`OPS_SUMMARIZE_MAX_MESSAGES`, `OPS_SUMMARIZE_MAX_CHARS`) and uses the same per-user LLM rate limit as `!ask`.
+
+`!search <words>` and `!whosaid <phrase>` read the FTS index for the current group only. `!quote` saves the message you reply to. `!quotes` lists the board.
+
+`!leaderboard` is this month's XP and grow board. `!top` stays the lifetime XP list. `!halloffame` lists past months. `!halloffame all` and `!leaderboard all` are owner-only cross-group views. Seasons roll on the month in `America/New_York`. `OPS_SEASON_RESET=soft` (default) archives standings and leaves lifetime XP alone. `hard` also zeros lifetime XP and grow length. `OPS_SEASONS_ENABLED=false` turns the boards off.
+
+`!digest` is admin-only and off for every group until an admin runs it (`!digest on`, `!digest daily on`, `!digest weekly on`, `!digest off`). Nothing is scheduled until `OPS_DIGEST_ENABLED=true`. An optional flag in `.env.example` also copies each recap to the operator alert channel. Times use `America/New_York`.
+
+`!ops` and `!backup` are owner-only. `!ops` is the same summary as the console screen. `!backup` runs `OPS_BACKUP_COMMAND` (default `/usr/local/sbin/xcombot-backup.sh`) with no shell, then reports success or failure. A failure can also notify the operator alerts channel. The command string cannot contain shell metacharacters.
+
+### Environment
+
+| Variable | Default | Role |
+| --- | --- | --- |
+| `OPS_TIMEZONE` | `America/New_York` | Screen, digests, seasons |
+| `OPS_DASHBOARD_ENABLED` | `true` | Write the local status file |
+| `OPS_STATUS_PATH` | beside the database | Status file path |
+| `OPS_DASHBOARD_HTTP` | `false` | Optional status page |
+| `OPS_DASHBOARD_HOST` | `127.0.0.1` | Loopback only. Any other host is refused |
+| `OPS_DASHBOARD_PORT` | `8765` | Used only when the page is on |
+| `OPS_DASHBOARD_TOKEN` | unset | Required to open the page. Minimum 16 characters. Not read from YAML |
+| Alert bot token | unset | Name is in `.env.example`. Alerts stay off when unset |
+| Alert chat id | unset | Name is in `.env.example`. Both must be set |
+| `OPS_DISK_USED_PERCENT` | `85` | Disk alert threshold |
+| `OPS_ALERT_DEDUPE_MS` | `600000` | Repeat-alert gap |
+| `OPS_ALERT_ERROR_THRESHOLD` | `3` | Errors in the window before an alert |
+| `OPS_ALERT_ERROR_WINDOW_MS` | `300000` | Error window |
+| `OPS_SUMMARIZE_ENABLED` | `true` | `!catchup` |
+| `OPS_SUMMARIZE_MAX_MESSAGES` | `40` | Catch-up cap |
+| `OPS_SUMMARIZE_MAX_CHARS` | `6000` | Catch-up cap |
+| `OPS_CATCHUP_HOURS` | `12` | Fallback window |
+| `OPS_SEARCH_ENABLED` | `true` | `!search` / `!whosaid` |
+| `OPS_SEARCH_LIMIT` | `5` | Result cap (max 10) |
+| `OPS_QUOTES_ENABLED` | `true` | Quote board |
+| `OPS_WATCHDOG_ENABLED` | `true` | Self-heal check |
+| `OPS_WATCHDOG_QUIET_MS` | `1200000` | Quiet window before a canary |
+| `OPS_WATCHDOG_GRACE_MS` | `180000` | Wait after the in-process reconnect |
+| `OPS_SELF_HEAL_EXIT_CODE` | `76` | Distinct from re-auth exit 75 |
+| `OPS_BACKUP_COMMAND` | see config | External backup program |
+| `OPS_BACKUP_TIMEOUT_MS` | `120000` | Kill the program after this |
+| `OPS_DIGEST_ENABLED` | `false` | Bot-wide digest switch |
+| `OPS_DIGEST_DAILY_HOUR` | `8` | Local hour |
+| `OPS_DIGEST_WEEKLY_WEEKDAY` | `1` | Monday = 1 … Sunday = 7 |
+| `OPS_DIGEST_WEEKLY_HOUR` | `9` | Local hour |
+| Digest mirror | `false` | Also send digests to the alert channel. Name is in `.env.example` |
+| `OPS_SEASONS_ENABLED` | `true` | Monthly boards |
+| `OPS_SEASON_RESET` | `soft` | `soft` or `hard` |
+| `X_COMBOT_TTY_MODE` | `dashboard` | `dashboard` or `log` for the console unit |
+
+Alerts (when both alert variables in `.env.example` are set) cover startup, re-auth (exit 75), repeated errors, self-heal recovery, low disk, and backup failure. Text is redacted before it is sent. The same events are not sent again inside the dedupe window.
+
+The self-heal check does not start a second process. If no events arrive for the quiet window and an authenticated `GET /2/users/me` canary fails, it reconnects the stream in-process, waits, and then exits `76` so the existing supervisor starts the next process. Exit `75` is still re-auth and is not restarted. After the new process is up it tells the owner "back online" and sends the same line to alerts when alerts are configured.
+
+### Pi console
+
+The status screen is a terminal program (`npm run dashboard` or `scripts/tty1.sh`). It does not listen on a network port. The optional page is off unless `OPS_DASHBOARD_HTTP=true` and `OPS_DASHBOARD_TOKEN` are both set. That listener binds `127.0.0.1` only, requires `Authorization: Bearer`, and refuses any other bind address. Do not publish it.
+
+Example units are `deploy/x-combot-dashboard.service` (status screen) and `deploy/x-combot-console.service` (log tail). Edit `WorkingDirectory`, `ExecStart`, and `User=` to the install. They are not wired to a public address.
+
+Switch tty1 to the screen:
+
+```bash
+sudo cp deploy/x-combot-dashboard.service /etc/systemd/system/
+# edit WorkingDirectory, ExecStart, and User=
+sudo systemctl disable --now x-combot-console.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now x-combot-dashboard.service
+```
+
+Switch back to the raw log:
+
+```bash
+# one unit: set Environment=X_COMBOT_TTY_MODE=log and restart it
+# or:
+sudo systemctl disable --now x-combot-dashboard.service
+sudo systemctl enable --now x-combot-console.service
+```
+
+### Restore
+
+Stop the bot first. Decrypt a backup yourself, then:
+
+```bash
+npm run restore -- /path/to/decrypted-backup
+```
+
+`scripts/restore.sh` refuses to run while `x-combot.service` is active or `tsx src/index.ts` is running. It copies `bot.sqlite`, `chat-keys.json`, `chat-remote-keys.json`, `tokens.json`, and `.env` into the install and sets mode `0600`. It does not decrypt and it does not print file contents.
 
 ## Contributing
 

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { fetchWithTransientRetry } from "./x/fetch-retry.js";
 
 export const AUTH_URL = "https://x.com/i/oauth2/authorize";
 export const TOKEN_URL = "https://api.x.com/2/oauth2/token";
@@ -94,7 +95,7 @@ async function tokenRequest(
     headers.Authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
   }
 
-  const response = await fetch(TOKEN_URL, { method: "POST", headers, body });
+  const response = await fetchWithTransientRetry(TOKEN_URL, { method: "POST", headers, body });
   const payload = (await response.json()) as {
     access_token?: string;
     refresh_token?: string;

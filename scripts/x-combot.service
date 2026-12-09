@@ -1,0 +1,20 @@
+[Unit]
+Description=x-combot supervisor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/path/to/x-combot
+ExecStart=/path/to/x-combot/scripts/run-live.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=25
+KillMode=mixed
+KillSignal=SIGTERM
+# Optional. Uncomment and set an IANA zone if log stamps should not follow the OS.
+# Environment=LOG_TZ=America/New_York
+# Environment=X_COMBOT_SKIP_BACKLOG=1
+
+[Install]
+WantedBy=multi-user.target
