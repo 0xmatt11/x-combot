@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess, type spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +23,23 @@ describe("backup command", () => {
     const timed = await runExternalBackup({ command: "/bin/sleep 30", timeoutMs: 200 });
     expect(timed.timedOut).toBe(true);
     expect(backupChatLine(timed)).toContain("timed out");
+  });
+
+  it("treats a signal kill as a failed backup, not a missing permission", async () => {
+    const result = await runExternalBackup({
+      command: "/bin/true",
+      timeoutMs: 5_000,
+      spawnImpl: (() => {
+        const child = new EventEmitter() as ChildProcess;
+        child.kill = () => true;
+        queueMicrotask(() => child.emit("close", null, "SIGKILL"));
+        return child;
+      }) as unknown as typeof spawn,
+    });
+    expect(result.permission).toBeUndefined();
+    expect(result.signaled).toBe(true);
+    expect(result.ok).toBe(false);
+    expect(backupChatLine(result)).toBe("Backup failed.");
   });
 });
 

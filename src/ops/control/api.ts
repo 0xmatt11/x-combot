@@ -1,3 +1,6 @@
+import { log } from "../../log.js";
+import { isCallbackData } from "./callbacks.js";
+import { clipOutbound } from "./policy.js";
 import type { PanelButton, PanelResult } from "./types.js";
 
 export interface TelegramUpdate {
@@ -22,6 +25,7 @@ export interface ApiResult {
   ok: boolean;
   status: number;
   result?: unknown;
+  description?: string;
   stop?: "unauthorized" | "conflict";
 }
 
@@ -98,20 +102,58 @@ export class TelegramClient {
         body: JSON.stringify(body),
         signal: combined,
       });
-      if (response.status === 401) return { ok: false, status: 401, stop: "unauthorized" };
-      if (response.status === 409) return { ok: false, status: 409, stop: "conflict" };
+      const stop = response.status === 401 ? "unauthorized" : response.status === 409 ? "conflict" : undefined;
       let result: unknown;
+      let description: string | undefined;
+      let parsedOk = true;
       try {
-        const parsed = (await response.json()) as { ok?: boolean; result?: unknown };
+        const parsed = (await response.json()) as { ok?: boolean; result?: unknown; description?: unknown };
         result = parsed.result;
-        return { ok: response.ok && parsed.ok !== false, status: response.status, result };
+        parsedOk = parsed.ok !== false;
+        if (typeof parsed.description === "string") {
+          description = sanitizeTelegramDescription(parsed.description, this.token);
+        }
       } catch {
-        return { ok: response.ok, status: response.status };
+        parsedOk = response.ok;
       }
-    } catch {
+      const ok = response.ok && parsedOk;
+      if (!ok) logTelegramFailure(method, response.status, description);
+      return {
+        ok,
+        status: response.status,
+        ...(result !== undefined ? { result } : {}),
+        ...(description ? { description } : {}),
+        ...(stop ? { stop } : {}),
+      };
+    } catch (error) {
+      const name = error instanceof Error ? error.name : "Error";
+      if (!signal?.aborted && name !== "AbortError") {
+        log.warn(`Telegram API ${method} failed (0: ${safeErrorName(name)})`);
+      }
       return { ok: false, status: 0 };
     }
   }
+}
+
+/** Method, HTTP status, and Telegram's description. Never the request URL or the token. */
+export function logTelegramFailure(method: string, status: number, description?: string): void {
+  if (description && /message is not modified/i.test(description)) return;
+  const detail = description ? `: ${description}` : "";
+  log.warn(`Telegram API ${method} failed (${status}${detail})`);
+}
+
+export function sanitizeTelegramDescription(description: string, token: string): string {
+  const withoutToken = token ? description.split(token).join("[redacted]") : description;
+  return withoutToken
+    .replace(/\d{6,}:[A-Za-z0-9_-]{20,}/g, "[redacted]")
+    .replace(/https?:\/\/\S+/gi, "[url]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 200);
+}
+
+function safeErrorName(name: string): string {
+  return /^[A-Za-z][A-Za-z0-9]{0,40}$/.test(name) ? name : "Error";
 }
 
 export function readUpdates(result: unknown): TelegramUpdate[] {
@@ -129,13 +171,23 @@ export function readUpdates(result: unknown): TelegramUpdate[] {
 export async function deliver(client: TelegramClient, chatId: string, result: PanelResult, callbackId?: string): Promise<void> {
   if (callbackId) await client.answer(callbackId, result.answer);
   if (!result.text) return;
-  const text = result.text.slice(0, 3500);
+  const text = clipOutbound(result.text, result.keepTail ? "tail" : "head");
   const keyboard = sanitizeKeyboard(result.keyboard);
   if (result.editMessageId !== undefined) {
     const edited = await client.editMessage(chatId, result.editMessageId, text, keyboard);
-    if (edited.ok) return;
+    if (edited.ok || !editNeedsNewMessage(edited)) return;
   }
   await client.sendMessage(chatId, text, keyboard);
+}
+
+/**
+ * A same-text edit is not a failure to show, and a network error may have
+ * landed. Only an explicit client error needs a new message.
+ */
+export function editNeedsNewMessage(result: ApiResult): boolean {
+  if (result.ok || result.status === 0) return false;
+  if (/message is not modified/i.test(result.description ?? "")) return false;
+  return result.status >= 400 && result.status < 500;
 }
 
 function markup(keyboard: PanelButton[][] | undefined): { inline_keyboard: { text: string; url?: string; callback_data?: string }[][] } | undefined {
@@ -158,7 +210,7 @@ function sanitizeKeyboard(keyboard: PanelButton[][] | undefined): PanelButton[][
     for (const button of row) {
       const url = safeTelegramUrl(button.url);
       if (url) buttons.push({ text: button.text, url });
-      else if (button.data && /^[a-f0-9]{16}$/.test(button.data)) buttons.push({ text: button.text, data: button.data });
+      else if (button.data && isCallbackData(button.data)) buttons.push({ text: button.text, data: button.data });
     }
     if (buttons.length > 0) rows.push(buttons);
   }

@@ -18,9 +18,55 @@ export function severityForOpsText(text: string): AlertSeverity {
 }
 
 /** Secrets are removed before a line is logged or sent. Long digit ids are masked by the same helper. */
+export function redactOutbound(text: string): string {
+  return redactLine(text).replace(/\r/g, "").trim();
+}
+
 export function outboundText(text: string): string {
-  const cleaned = redactLine(text).replace(/\r/g, "").trim();
-  return cleaned.length <= 3500 ? cleaned : `${cleaned.slice(0, 3499)}…`;
+  return clipOutbound(text, "head");
+}
+
+/**
+ * Telegram messages stop at 3,500 characters. Status screens keep the start.
+ * Log screens keep the end, where the newest lines and the console mode are.
+ */
+export function clipOutbound(text: string, mode: "head" | "tail", limit = 3500): string {
+  const cleaned = redactOutbound(text);
+  if (cleaned.length <= limit) return cleaned;
+  if (mode === "head") return `${cleaned.slice(0, limit - 1)}…`;
+  return fitTail(cleaned, limit);
+}
+
+/** Drop oldest lines until `body` and `footer` fit. The footer is the console mode line. */
+export function fitNewestLines(body: string, footer: string, limit = 3000): string {
+  const foot = redactOutbound(footer);
+  const main = redactOutbound(body);
+  if (!foot) return fitTail(main, limit);
+  const gap = "\n\n";
+  const room = limit - foot.length - gap.length;
+  if (room < 40) return fitTail(`${main}${gap}${foot}`, limit);
+  return `${fitTail(main, room)}${gap}${foot}`;
+}
+
+/** Keep a short lead (the action result) and the newest part of the body. */
+export function composeKeptTail(lead: string | undefined, body: string, limit = 3500): string {
+  const head = lead ? redactOutbound(lead) : "";
+  const main = redactOutbound(body);
+  if (!head) return fitTail(main, limit);
+  const gap = "\n\n";
+  const room = limit - head.length - gap.length;
+  if (room < 80) return fitTail(`${head}${gap}${main}`, limit);
+  return `${head}${gap}${fitTail(main, room)}`;
+}
+
+function fitTail(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  if (limit < 2) return "…";
+  const slice = text.slice(text.length - (limit - 1));
+  const newline = slice.indexOf("\n");
+  const snapped = newline >= 0 && newline < slice.length - 1 ? slice.slice(newline + 1) : slice;
+  const fitted = snapped === text ? text : `…\n${snapped}`;
+  return fitted.length <= limit ? fitted : fitted.slice(fitted.length - limit);
 }
 
 export function formatAudit(action: string, detail?: string): string {

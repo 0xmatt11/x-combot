@@ -78,6 +78,7 @@ async function poll(
   const allowed = new Set(input.config.allowedUserIds);
   const rate = new RateWindow(30, 60_000);
   const refusals = refusalStore(db);
+  const inflight = new Set<Promise<void>>();
   let offset = Number(controlSetting(db, "telegram_offset") ?? "0");
   if (!Number.isFinite(offset) || offset < 0) offset = 0;
 
@@ -96,16 +97,25 @@ async function poll(
       continue;
     }
     for (const update of readUpdates(page.result)) {
+      while (inflight.size >= MAX_INFLIGHT) {
+        await Promise.race(inflight);
+      }
       offset = update.update_id + 1;
       putControlSetting(db, "telegram_offset", String(offset));
-      try {
-        await dispatch(client, update, { allowed, rate, refusals, panel, hooks });
-      } catch {
-        log.info("Telegram control panel skipped one update.");
-      }
+      let job: Promise<void>;
+      job = dispatch(client, update, { allowed, rate, refusals, panel, hooks })
+        .catch(() => {
+          log.info("Telegram control panel skipped one update.");
+        })
+        .finally(() => {
+          inflight.delete(job);
+        });
+      inflight.add(job);
     }
   }
 }
+
+const MAX_INFLIGHT = 8;
 
 async function dispatch(
   client: TelegramClient,
@@ -118,8 +128,12 @@ async function dispatch(
     hooks: ReturnType<typeof createControlHooks>;
   },
 ): Promise<void> {
+  const callbackId = update.callback_query?.id;
   const incoming = normalize(update);
-  if (!incoming) return;
+  if (!incoming) {
+    if (callbackId) await client.answer(callbackId);
+    return;
+  }
   const now = Date.now();
   const decision = gateIncoming({
     userId: incoming.userId,
@@ -134,6 +148,7 @@ async function dispatch(
     return;
   }
   if (decision === "refuse") {
+    if (incoming.callbackId) await client.answer(incoming.callbackId);
     tools.refusals.add(incoming.userId);
     tools.hooks.audit("refused");
     await client.sendMessage(incoming.chatId, REFUSAL_TEXT);
@@ -144,8 +159,15 @@ async function dispatch(
     if (tools.rate.noteSlow(incoming.userId, now)) await client.sendMessage(incoming.chatId, "Slow down.");
     return;
   }
-  const result = await tools.panel.handle(incoming);
-  await deliver(client, incoming.chatId, result, incoming.callbackId);
+  let answered = false;
+  const ack = async (text?: string) => {
+    if (answered || !incoming.callbackId) return;
+    answered = true;
+    await client.answer(incoming.callbackId, text);
+  };
+  const result = await tools.panel.handle(incoming, incoming.kind === "callback" ? ack : undefined);
+  if (incoming.kind === "callback" && !answered) await ack(result.answer);
+  await deliver(client, incoming.chatId, result, answered ? undefined : incoming.callbackId);
   await result.afterSend?.();
 }
 

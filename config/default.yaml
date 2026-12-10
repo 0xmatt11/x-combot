@@ -100,7 +100,7 @@ admin_help: |
   !auth — exact !auth unlocks a new encrypted group
   !status — owner only (BOT_OWNER_ID), same gate as !auth. ADMIN_IDS and per-group admins are ignored. Health: uptime, public_keys backoff and last success, Imagine (browser or api, and whether image and video generation are on). Version is vX.Y.Z plus the short commit
   !ops — owner only. Same summary as the console screen: uptime, stream, disk, errors. No secrets
-  !backup — owner only. Runs the configured backup command and reports success or failure
+  !backup — owner only. Runs the configured backup command and reports success or failure. If it is not allowed to start, it says so and does not raise a critical alert
   !halloffame all — owner only. Past season winners in every group
   !version — this deploy (vX.Y.Z and the short commit). Owner only
   !update — queue an update from the tracked branch. Owner only

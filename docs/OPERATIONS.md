@@ -65,9 +65,20 @@ Restore on a replacement machine: decrypt the archive with the age identity, ext
 
 `scripts/backup-state.sh` reads the source directory, the destination directory, and the age recipient from the environment. Until those are set, the timer exits without writing a file.
 
+The control panel's Run backup button does not execute that root-only script as the service account. It runs a fixed helper with `sudo -n` and no arguments. One-time, as root:
+
+1. Copy `deploy/sbin/xcombot-backup` to `/usr/local/sbin/xcombot-backup` and make it executable. It runs `/usr/local/sbin/xcombot-backup.sh` and accepts no arguments.
+2. Allow only that helper for the service account, with no password. The template is `deploy/sudoers/xcombot-backup.in`. Replace the account placeholder, install the file mode `0440`, and check it with `visudo -cf`.
+
+`scripts/install-updater.sh --with-backups` installs the helper and the sudoers file. It still leaves an existing backup timer alone. A manual run that is not allowed to start tells the owner and does not send a critical alert. A backup that starts and fails still does.
+
+Restart from the panel uses the same `sudo -n` service helper as the updater (`/usr/local/sbin/xcombot-service-ctl`). That helper and its sudoers file come from the updater install. No second setup is required when the updater is already installed.
+
 ## Logs
 
 Bot and updater logs are rotated, compressed, and limited to a short history. Check output for each candidate commit is kept with the updater state, latest 10 files. The system journal has a size cap so logs cannot fill the disk.
+
+The control panel's Logs screen can switch the attached monitor between the status view and the log. It writes the mode file, and `scripts/tty1.sh` watches that file. Restart the console unit once after upgrading so it is running that script. After that, the buttons apply within a few seconds and do not need another restart.
 
 ## Firewall and SSH
 

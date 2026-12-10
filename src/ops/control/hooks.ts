@@ -1,3 +1,4 @@
+import type { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type { MediaCaption } from "../../types.js";
@@ -8,7 +9,7 @@ import { formatReadyNotification } from "../../bot/notifications.js";
 import { readImagineToggle, writeImagineToggle } from "../../bot/imagine-toggle.js";
 import { log } from "../../log.js";
 import type { OpsActivity } from "../activity.js";
-import { backupChatLine, runExternalBackup } from "../backup.js";
+import { backupChatLine, manualBackupCommand, runExternalBackup } from "../backup.js";
 import { Seasons } from "../seasons.js";
 import type { ControlConfig } from "./config.js";
 import {
@@ -79,6 +80,8 @@ export interface ControlContext {
   onBackupFailed(): void;
   fetchImpl?: typeof fetch;
   unitExists?: (file: string) => boolean;
+  fileExists?: (file: string) => boolean;
+  spawnImpl?: typeof spawn;
   now?: () => number;
   gapMs?: number;
 }
@@ -119,24 +122,21 @@ export function createControlHooks(ctx: ControlContext): ControlHooks {
     },
     async approvals() {
       const updater = readUpdater(ctx.config.root, ctx.env);
-      let pending = UPDATER_MISSING;
-      let canApprove = false;
-      if (updater.installed) {
-        try {
-          const commits = await fetchUndeployed(ctx.config.githubRepo, updater.sha, ctx.fetchImpl);
-          pending = commits.lines.join("\n");
-          canApprove = commits.count > 0;
-        } catch {
-          pending = "Undeployed commits could not be read.";
-        }
-      }
-      let pulls = "Open pull requests could not be read.";
-      try {
-        pulls = await fetchOpenPulls(ctx.config.githubRepo, ctx.fetchImpl);
-      } catch {
-        pulls = "Open pull requests could not be read.";
-      }
-      return { text: `Pending updates\n${pending}\n\nOpen pull requests\n${pulls}`, canApprove };
+      const [commits, pulls] = await Promise.all([
+        updater.installed
+          ? fetchUndeployed(ctx.config.githubRepo, updater.sha, ctx.fetchImpl).catch(() => ({
+              lines: ["Undeployed commits could not be read."],
+              count: 0,
+            }))
+          : Promise.resolve({ lines: [UPDATER_MISSING], count: 0 }),
+        fetchOpenPulls(ctx.config.githubRepo, ctx.fetchImpl).catch(
+          () => "Open pull requests could not be read.",
+        ),
+      ]);
+      return {
+        text: `Pending updates\n${commits.lines.join("\n")}\n\nOpen pull requests\n${pulls}`,
+        canApprove: commits.count > 0,
+      };
     },
     requests() {
       return listRequestQueue(db).map((item) => ({
@@ -306,10 +306,11 @@ export function createControlHooks(ctx: ControlContext): ControlHooks {
     },
     async runBackup() {
       const result = await runExternalBackup({
-        command: ctx.backupCommand,
+        command: manualBackupCommand(ctx.backupCommand, ctx.fileExists ?? fs.existsSync),
         timeoutMs: ctx.backupTimeoutMs,
+        ...(ctx.spawnImpl ? { spawnImpl: ctx.spawnImpl } : {}),
       });
-      if (!result.ok) ctx.onBackupFailed();
+      if (!result.ok && !result.permission) ctx.onBackupFailed();
       return backupChatLine(result);
     },
     logs() {
@@ -396,7 +397,7 @@ export function createControlHooks(ctx: ControlContext): ControlHooks {
     },
     restart() {
       after = () => {
-        void requestProcessRestart({ root: ctx.config.root, exit: ctx.exit });
+        void requestProcessRestart({ root: ctx.config.root, exit: ctx.exit, env: ctx.env });
       };
       return "Restarting. The supervisor starts the bot again. The host is not rebooted.";
     },
@@ -412,7 +413,7 @@ export function createControlHooks(ctx: ControlContext): ControlHooks {
       if (!dashboardUnitInstalled(ctx.unitExists)) return "Console unit is not installed.";
       fs.mkdirSync(path.dirname(ctx.config.consoleModePath), { recursive: true, mode: 0o700 });
       fs.writeFileSync(ctx.config.consoleModePath, `${parsed}\n`, { mode: 0o600 });
-      return `Console mode set to ${parsed}. Restart the console unit to apply it.`;
+      return `Console mode is ${parsed}. The monitor switches within a few seconds. If it stays on the old view, restart the console unit once.`;
     },
   };
 }

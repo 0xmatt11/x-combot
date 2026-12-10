@@ -23,7 +23,8 @@ Options:
   --state-dir <dir>   updater state directory (default: <install-dir>/.xcombot-updater)
   --interval <span>   how often the update timer runs (default: 5min)
   --enable-kick       let the service account start the update unit immediately
-  --with-backups      install this script's backup timer when none is already present
+  --with-backups      install this script's backup timer when none is already present,
+                      and install the manual backup helper
   --help              show this help
 EOF
 }
@@ -112,6 +113,10 @@ if [ "$ENABLE_KICK" -eq 1 ]; then
 fi
 
 if [ "$WITH_BACKUPS" -eq 1 ]; then
+  install -m 0755 "${SRC}/deploy/sbin/xcombot-backup" /usr/local/sbin/xcombot-backup
+  render "${SRC}/deploy/sudoers/xcombot-backup.in" > /etc/sudoers.d/xcombot-backup
+  chmod 0440 /etc/sudoers.d/xcombot-backup
+  visudo -cf /etc/sudoers.d/xcombot-backup
   existing="$(backup_timer_names | awk 'NF && !seen[$0]++')"
   if [ -n "$existing" ]; then
     echo "A backup timer for this bot is already installed. Leaving it alone."
