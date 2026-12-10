@@ -61,7 +61,7 @@ Broadcast asks for the text, then a confirm, then posts to one group or to the g
 
 When the dashboard unit is installed, Logs can switch the console between the status screen and the log. The reply says the monitor will switch within a few seconds. `scripts/tty1.sh` watches the mode file. Restart that unit once after upgrading so it is running the script that watches the file. The path can be moved with `X_COMBOT_TTY_MODE_FILE`. The mode file is `data/console-mode` (`dashboard` or `log`).
 
-Backups show the newest file in `OPS_BACKUP_DIR` (name, size, time). Run backup uses `sudo -n /usr/local/sbin/xcombot-backup` when that helper is installed, and otherwise `OPS_BACKUP_COMMAND`. A run that is not allowed to start does not send a critical alert. The one-time host setup is in [OPERATIONS.md](OPERATIONS.md).
+Backups show the newest file in `OPS_BACKUP_DIR` (name, size, time). When `OPS_BACKUP_COMMAND` is the root script `/usr/local/sbin/xcombot-backup.sh` and the helper is installed, Run backup uses `sudo -n /usr/local/sbin/xcombot-backup`. Any other configured command is left as written. A run that is not allowed to start does not send a critical alert. A backup stopped by a signal still does. The one-time host setup is in [OPERATIONS.md](OPERATIONS.md).
 
 Image and video switches write `data/imagine-toggle.json`. The panel does not open a browser and does not call the billed image API. It only reports whether a Chrome profile or debugging URL is configured.
 

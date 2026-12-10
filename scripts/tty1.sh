@@ -29,7 +29,12 @@ stop_child() {
   child=""
 }
 
-trap stop_child EXIT INT TERM
+on_term() {
+  stop_child
+  exit 0
+}
+trap on_term INT TERM
+trap stop_child EXIT
 set -m || true
 
 current=""

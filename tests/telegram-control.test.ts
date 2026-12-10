@@ -717,6 +717,18 @@ describe("telegram control restart", () => {
       exit: (code) => exitsOnly.push(code),
     });
     expect(exitsOnly).toEqual([OPERATOR_RESTART_EXIT_CODE]);
+
+    const customCalls: string[][] = [];
+    const customExits: number[] = [];
+    await requestProcessRestart({
+      root,
+      env: { XCOMBOT_UPDATE_SYSTEMCTL: "/usr/local/bin/custom-wrapper" },
+      existsImpl: () => true,
+      spawnImpl: recordingSpawn(customCalls, () => 0),
+      exit: (code) => customExits.push(code),
+    });
+    expect(customExits).toEqual([OPERATOR_RESTART_EXIT_CODE]);
+    expect(customCalls).toEqual([]);
   });
 });
 
@@ -883,6 +895,34 @@ describe("telegram control stale menus, logs, and the poll loop", () => {
     const view = await pending;
     expect(view.text).toContain("pending updates");
     expect(order[0]).toBe("ack:");
+  });
+
+  it("keeps a text prompt when the acknowledgement is still in flight", async () => {
+    let releaseAck: () => void = () => undefined;
+    const ackGate = new Promise<void>((resolve) => {
+      releaseAck = resolve;
+    });
+    const quietHours: string[] = [];
+    const callbacks = new CallbackStore(() => 1_700_000_000_000);
+    const panel = createControlPanel(
+      baseHooks({
+        setQuiet: (start, end) => {
+          quietHours.push(`${start} ${end}`);
+          return `quiet ${start} ${end}`;
+        },
+      }),
+      callbacks,
+    );
+    const home = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "/menu" });
+    const quiet = await panel.handle(tap("5", button(home, "Quiet hours")));
+    const pending = panel.handle(tap("5", button(quiet, "Custom")), async () => {
+      await ackGate;
+    });
+    const text = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "22 7" });
+    releaseAck();
+    await pending;
+    expect(quietHours).toEqual(["22 7"]);
+    expect(text.text).toMatch(/quiet 22 7/);
   });
 
   it("keeps the newest log lines and the console mode line", async () => {
@@ -1155,6 +1195,7 @@ describe("telegram control stale menus, logs, and the poll loop", () => {
       "/usr/bin/sudo -n /usr/local/sbin/xcombot-backup",
     );
     expect(manualBackupCommand("/bin/true", () => true)).toBe("/bin/true");
+    expect(manualBackupCommand("/opt/custom/xcombot-backup.sh", () => true)).toBe("/opt/custom/xcombot-backup.sh");
 
     const store = new Store(":memory:");
     const alerts: string[] = [];

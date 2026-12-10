@@ -110,13 +110,22 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
       const home = await render("home", {});
       return { ...show(input, home, staleMenuBanner(read.reason)), answer: callbackAnswer(read.reason) };
     }
+    // A tap, including Cancel, leaves the text prompt before the acknowledgement returns.
+    // The next message can arrive while that request is still in flight.
+    waiting.delete(input.userId);
+    if (read.op === "wait") {
+      const started = beginWait(input, read.args);
+      await notify(ack);
+      return started;
+    }
+    if (read.op === "prompt") {
+      const asked = confirm(input, read.args.name ?? "", read.args);
+      await notify(ack);
+      return asked;
+    }
     // Stop the spinner before any slow screen or command. The toast is empty on success.
     await notify(ack);
-    // A tap, including Cancel, leaves the text prompt. The next message is not its input.
-    waiting.delete(input.userId);
     if (read.op === "nav") return show(input, await render(read.args.screen ?? "home", read.args));
-    if (read.op === "prompt") return confirm(input, read.args.name ?? "", read.args);
-    if (read.op === "wait") return beginWait(input, read.args);
     if (read.op === "exec") return finishExec(input, read.args);
     if (read.op === "do") return finishDo(input, read.args);
     log.info("Telegram control panel ignored a button (unknown).");

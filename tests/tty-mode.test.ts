@@ -47,6 +47,12 @@ describe("console mode", () => {
       writeFileSync(mode, "log\n");
       const switched = await waitForRecord(record, "log");
       expect(switched).toContain("log");
+      const beforeStop = readFileSync(record, "utf8");
+      if (child.pid) process.kill(child.pid, "SIGTERM");
+      const code = await waitForExit(child);
+      expect(code).not.toBeNull();
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+      expect(readFileSync(record, "utf8")).toBe(beforeStop);
     } catch (error) {
       throw new Error(`${error instanceof Error ? error.message : "tty failed"}\n${stderr}`);
     } finally {
@@ -60,6 +66,17 @@ describe("console mode", () => {
     }
   }, 20_000);
 });
+
+function waitForExit(child: ReturnType<typeof spawn>): Promise<number | null> {
+  if (child.exitCode !== null) return Promise.resolve(child.exitCode);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), 5_000);
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      resolve(code);
+    });
+  });
+}
 
 async function waitForRecord(file: string, needle: string): Promise<string> {
   const started = Date.now();

@@ -29,6 +29,7 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 - Restart uses the same helper path as the updater.
 - An unchanged message is not sent again. API errors are logged without the request URL.
 - A callback from someone who is not allowed is acknowledged.
+- A backup stopped by a signal still sends a failure alert. Only the root backup script is sent through the helper. A restart command the restarter cannot start falls back to the supervisor.
 
 ## v1.1.2 - 2026-12-09
 

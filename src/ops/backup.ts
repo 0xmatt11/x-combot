@@ -7,6 +7,8 @@ export interface BackupResult {
   timedOut: boolean;
   /** The program never started, or sudo refused. This is not a failed backup. */
   permission?: boolean;
+  /** The program was killed by a signal. This is a failed backup. */
+  signaled?: boolean;
 }
 
 /** Root helper the service account runs with `sudo -n`. No arguments. */
@@ -35,8 +37,7 @@ export function manualBackupCommand(
   exists: (file: string) => boolean = fs.existsSync,
 ): string {
   const trimmed = configured.trim();
-  const rootScript = trimmed === ROOT_BACKUP_SCRIPT || trimmed.endsWith("/xcombot-backup.sh");
-  if (rootScript && exists(BACKUP_HELPER_PATH)) return `/usr/bin/sudo -n ${BACKUP_HELPER_PATH}`;
+  if (trimmed === ROOT_BACKUP_SCRIPT && exists(BACKUP_HELPER_PATH)) return `/usr/bin/sudo -n ${BACKUP_HELPER_PATH}`;
   return trimmed;
 }
 
@@ -95,14 +96,16 @@ export async function runExternalBackup(options: {
         ...(startDenied(error.code) ? { permission: true } : {}),
       });
     });
-    child.once("close", (code) => {
+    child.once("close", (code, signal) => {
       clearTimeout(timer);
-      const denied = !timedOut && (code === null || sudoRefused(Buffer.concat(stderr).toString("utf8")));
+      const killed = Boolean(signal) && !timedOut;
+      const denied = !timedOut && !killed && sudoRefused(Buffer.concat(stderr).toString("utf8"));
       finish({
         ok: code === 0 && !timedOut,
         code,
         timedOut,
         ...(denied ? { permission: true } : {}),
+        ...(killed ? { signaled: true } : {}),
       });
     });
   });
@@ -122,6 +125,7 @@ export function backupChatLine(result: BackupResult): string {
   if (result.ok) return "Backup finished.";
   if (result.timedOut) return "Backup failed: timed out.";
   if (result.permission) return "Backup did not start. The service account is not allowed to run it yet.";
+  if (result.signaled) return "Backup failed.";
   if (result.code === null) return "Backup failed: the command did not start.";
   return "Backup failed.";
 }

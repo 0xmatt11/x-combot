@@ -45,6 +45,20 @@ export function serviceControlInvocation(
 }
 
 /**
+ * The detached restarter only starts the service helper, directly or with `sudo -n`.
+ * A custom wrapper would be stopped here and never started again.
+ */
+export function detachedRestarterAccepts(spec: ServiceControlInvocation): boolean {
+  if (spec.args.length === 0 && path.basename(spec.bin) === "xcombot-service-ctl") return true;
+  return (
+    path.basename(spec.bin) === "sudo" &&
+    spec.args.length === 2 &&
+    spec.args[0] === "-n" &&
+    path.basename(spec.args[1] ?? "") === "xcombot-service-ctl"
+  );
+}
+
+/**
  * Exit 77 so the supervisor starts the process again.
  * When the service helper can see an active unit, stop that unit and start it
  * again after it goes inactive. The helper is invoked with the same sudo path
@@ -59,7 +73,7 @@ export async function requestProcessRestart(options: {
 }): Promise<void> {
   const spawnImpl = options.spawnImpl ?? spawn;
   const spec = serviceControlInvocation(options.env ?? {}, options.root, options.existsImpl ?? fs.existsSync);
-  if (!spec) {
+  if (!spec || !detachedRestarterAccepts(spec)) {
     options.exit(OPERATOR_RESTART_EXIT_CODE);
     return;
   }

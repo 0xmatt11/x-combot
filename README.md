@@ -1241,7 +1241,7 @@ These switches live in `config/default.yaml` under `ops:` and can be overridden 
 
 `!digest` is admin-only and off for every group until an admin runs it (`!digest on`, `!digest daily on`, `!digest weekly on`, `!digest off`). Nothing is scheduled until `OPS_DIGEST_ENABLED=true`. An optional flag in `.env.example` also copies each recap to the operator alert channel. Times use `America/New_York`.
 
-`!ops` and `!backup` are owner-only. `!ops` is the same summary as the console screen. `!backup` runs `OPS_BACKUP_COMMAND` (default `/usr/local/sbin/xcombot-backup.sh`) with no shell, then reports success or failure. A failure can also notify the operator alerts channel. A run that is not allowed to start says so and does not send that alert. The command string cannot contain shell metacharacters. The private menu runs the same backup through `sudo -n` and `/usr/local/sbin/xcombot-backup` when that helper is installed. The one-time host setup is in [docs/OPERATIONS.md](docs/OPERATIONS.md).
+`!ops` and `!backup` are owner-only. `!ops` is the same summary as the console screen. `!backup` runs `OPS_BACKUP_COMMAND` (default `/usr/local/sbin/xcombot-backup.sh`) with no shell, then reports success or failure. A failure can also notify the operator alerts channel. A run that is not allowed to start says so and does not send that alert. The command string cannot contain shell metacharacters. The private menu runs that root script through `sudo -n` and `/usr/local/sbin/xcombot-backup` when the helper is installed. A different `OPS_BACKUP_COMMAND` is left as written. The one-time host setup is in [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ### Environment
 
