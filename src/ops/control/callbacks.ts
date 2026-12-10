@@ -77,8 +77,103 @@ export class CallbackStore {
   }
 }
 
+/**
+ * Menu buttons encode their action. The id is not stored, so a restart or a
+ * full callback table does not kill a menu. Confirm buttons stay random and
+ * single-use because they must not be replayable.
+ */
+const OP_CODE: Record<string, string> = { nav: "n", do: "d", wait: "w", prompt: "p" };
+const KEY_CODE: Record<string, string> = {
+  screen: "s",
+  id: "i",
+  mode: "m",
+  name: "a",
+  back: "b",
+  kind: "k",
+  group: "g",
+  user: "r",
+  target: "t",
+  which: "h",
+  start: "x",
+  end: "y",
+  ref: "f",
+};
+const CODE_OP = Object.fromEntries(Object.entries(OP_CODE).map(([key, code]) => [code, key]));
+const CODE_KEY = Object.fromEntries(Object.entries(KEY_CODE).map(([key, code]) => [code, key]));
+const SAFE_VALUE = /^[A-Za-z0-9_.-]+$/;
+const DISPLAY_KEYS = new Set(["label", "targetLabel", "text"]);
+const ENCODED = /^[ndwp](?:~[a-z]\.[A-Za-z0-9_.-]+)+$/;
+
+export function encodeButton(op: string, args: Record<string, string>, userId: string): string | undefined {
+  const direct = packButton(op, args, userId);
+  if (direct) return direct;
+  const reduced: Record<string, string> = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (!DISPLAY_KEYS.has(key)) reduced[key] = value;
+  }
+  if (Object.keys(reduced).length === Object.keys(args).length) return undefined;
+  return packButton(op, reduced, userId);
+}
+
+export function decodeButton(data: string): { op: string; args: Record<string, string>; userId: string } | undefined {
+  if (data.length > 64 || !ENCODED.test(data)) return undefined;
+  const pieces = data.split("~");
+  const op = CODE_OP[pieces[0] ?? ""];
+  if (!op) return undefined;
+  const args: Record<string, string> = {};
+  let userId = "";
+  const seen = new Set<string>();
+  for (const piece of pieces.slice(1)) {
+    const dot = piece.indexOf(".");
+    if (dot <= 0) return undefined;
+    const code = piece.slice(0, dot);
+    const value = piece.slice(dot + 1);
+    if (seen.has(code) || !SAFE_VALUE.test(value)) return undefined;
+    seen.add(code);
+    if (code === "u") {
+      userId = value;
+      continue;
+    }
+    const key = CODE_KEY[code];
+    if (!key) return undefined;
+    args[key] = value;
+  }
+  if (!userId) return undefined;
+  return { op, args, userId };
+}
+
+export function isCallbackData(data: string): boolean {
+  return /^[a-f0-9]{16}$/.test(data) || decodeButton(data) !== undefined;
+}
+
+function packButton(op: string, args: Record<string, string>, userId: string): string | undefined {
+  const opCode = OP_CODE[op];
+  if (!opCode || !SAFE_VALUE.test(userId)) return undefined;
+  const parts = [opCode];
+  const keys = Object.keys(args)
+    .filter((key) => args[key] !== "")
+    .sort();
+  for (const key of keys) {
+    const code = KEY_CODE[key];
+    const value = args[key] ?? "";
+    if (!code || !SAFE_VALUE.test(value)) return undefined;
+    parts.push(`${code}.${value}`);
+  }
+  parts.push(`u.${userId}`);
+  const data = parts.join("~");
+  if (data.length > 64 || !ENCODED.test(data)) return undefined;
+  return data;
+}
+
 export function callbackAnswer(reason: "unknown" | "user" | "expired" | "expired-confirm"): string {
   if (reason === "expired-confirm") return "That confirmation expired.";
-  if (reason === "expired") return "That button expired. Open the menu again.";
+  if (reason === "expired") return "That button expired.";
   return "That button is not valid.";
+}
+
+export function staleMenuBanner(reason: "unknown" | "user" | "expired" | "expired-confirm"): string {
+  if (reason === "expired-confirm") return "That confirmation expired. Here is a fresh menu.";
+  if (reason === "expired") return "That button expired. Here is a fresh menu.";
+  if (reason === "user") return "That button is not valid. Here is a fresh menu.";
+  return "That menu is no longer active. Here is a fresh menu.";
 }

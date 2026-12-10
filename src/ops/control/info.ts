@@ -55,13 +55,16 @@ export function safeGithubUrl(url: string, repo: string): string | undefined {
   return `https://github.com${parsed.pathname}`;
 }
 
+/** Bound for one Approvals lookup. The two lookups run together, so this is the wait. */
+export const GITHUB_LOOKUP_MS = 3_000;
+
 export async function fetchOpenPulls(
   repo: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<string> {
   const response = await fetchImpl(`https://api.github.com/repos/${repo}/pulls?state=open&per_page=8`, {
     headers: { accept: "application/vnd.github+json", "user-agent": "x-combot" },
-    signal: AbortSignal.timeout(8_000),
+    signal: AbortSignal.timeout(GITHUB_LOOKUP_MS),
   });
   if (!response.ok) return "Open pull requests could not be read.";
   const body = (await response.json()) as unknown;
@@ -86,7 +89,7 @@ export async function fetchUndeployed(
   if (!sha || !/^[0-9a-f]{7,40}$/i.test(sha)) return { lines: ["Deployed commit is unknown."], count: 0 };
   const response = await fetchImpl(`https://api.github.com/repos/${repo}/compare/${sha}...main`, {
     headers: { accept: "application/vnd.github+json", "user-agent": "x-combot" },
-    signal: AbortSignal.timeout(8_000),
+    signal: AbortSignal.timeout(GITHUB_LOOKUP_MS),
   });
   if (!response.ok) return { lines: ["Undeployed commits could not be read."], count: 0 };
   const body = (await response.json()) as { commits?: unknown; status?: unknown };

@@ -99,7 +99,7 @@ async function runBackup(input: OpsCommandInput): Promise<string | undefined> {
   if (!input.isOwner) return undefined;
   const runner = input.backupRunner ?? ((command, timeoutMs) => runExternalBackup({ command, timeoutMs }));
   const result = await runner(input.config.backupCommand, input.config.backupTimeoutMs);
-  input.onBackup?.(result.ok);
+  if (!result.permission) input.onBackup?.(result.ok);
   return backupChatLine(result);
 }
 

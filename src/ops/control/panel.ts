@@ -1,5 +1,6 @@
-import { callbackAnswer, type CallbackStore } from "./callbacks.js";
-import { outboundText } from "./policy.js";
+import { log } from "../../log.js";
+import { callbackAnswer, decodeButton, encodeButton, staleMenuBanner, type CallbackStore } from "./callbacks.js";
+import { composeKeptTail, fitNewestLines, outboundText } from "./policy.js";
 import type { ButtonSpec, ControlHooks, Incoming, PanelButton, PanelResult } from "./types.js";
 
 const DESTRUCTIVE = new Set([
@@ -19,9 +20,11 @@ const HELP = [
   "Control panel",
   "Private menu for the owner. Buttons do not contain commands; each tap is checked here.",
   "Status, approvals, feature requests, release notes, groups, broadcast, host status, backups, logs, image and video switches, quiet hours, updates, and restart.",
-  "Restart, rollback, update, kick, ban, broadcast, and season reset ask you to confirm. The confirm button expires in a minute.",
+  "A menu button still works after a restart. If it cannot, this panel replaces it with a fresh home menu.",
+  "Restart, rollback, update, kick, ban, broadcast, and season reset ask you to confirm. The confirm button expires in a minute and works once.",
   "Update, rollback, and announcements use the updater's request files when that updater is installed. Otherwise the panel says the updater is not installed.",
-  "Restart exits so the supervisor starts the bot again. It does not reboot the host.",
+  "Restart uses the updater's service helper when that helper is installed. Otherwise it exits so the supervisor starts the bot again. It does not reboot the host.",
+  "Logs show the newest lines. Dashboard and Log switch the attached monitor within a few seconds.",
   "Quiet hours keep only critical alerts. Mute silences every alert until it ends.",
 ].join("\n\n");
 
@@ -34,13 +37,16 @@ interface Wait {
 interface View {
   text: string;
   rows: ButtonSpec[][];
+  keepTail?: boolean;
 }
+
+type PanelAck = (text?: string) => void | Promise<void>;
 
 export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore) {
   const waiting = new Map<string, Wait>();
 
-  async function handle(input: Incoming): Promise<PanelResult> {
-    if (input.kind === "callback") return onCallback(input);
+  async function handle(input: Incoming, ack?: PanelAck): Promise<PanelResult> {
+    if (input.kind === "callback") return onCallback(input, ack);
     return onMessage(input);
   }
 
@@ -80,7 +86,12 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
       return show(input, await render("release", {}), saved);
     }
     if (pending.kind === "logs") {
-      return show(input, await render("logs", {}), hooks.searchLogs(text));
+      const tty = hooks.tty();
+      return show(input, {
+        text: fitNewestLines(hooks.searchLogs(text), tty.text),
+        rows: logRows(tty),
+        keepTail: true,
+      });
     }
     if (pending.kind === "quiet") {
       const parsed = parseHours(text);
@@ -91,13 +102,16 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
     return show(input, await render("home", {}));
   }
 
-  async function onCallback(input: Incoming): Promise<PanelResult> {
-    const data = input.data ?? "";
-    if (!/^[a-f0-9]{16}$/.test(data)) {
-      return { answer: callbackAnswer("unknown") };
+  async function onCallback(input: Incoming, ack?: PanelAck): Promise<PanelResult> {
+    const read = resolveCallback(input.data ?? "", input.userId);
+    if (!read.ok) {
+      log.info(`Telegram control panel ignored a button (${read.reason}).`);
+      await notify(ack, callbackAnswer(read.reason));
+      const home = await render("home", {});
+      return { ...show(input, home, staleMenuBanner(read.reason)), answer: callbackAnswer(read.reason) };
     }
-    const read = callbacks.read(data, input.userId);
-    if (!read.ok) return { answer: callbackAnswer(read.reason) };
+    // Stop the spinner before any slow screen or command. The toast is empty on success.
+    await notify(ack);
     // A tap, including Cancel, leaves the text prompt. The next message is not its input.
     waiting.delete(input.userId);
     if (read.op === "nav") return show(input, await render(read.args.screen ?? "home", read.args));
@@ -105,11 +119,16 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
     if (read.op === "wait") return beginWait(input, read.args);
     if (read.op === "exec") return finishExec(input, read.args);
     if (read.op === "do") return finishDo(input, read.args);
-    return { answer: callbackAnswer("unknown") };
+    log.info("Telegram control panel ignored a button (unknown).");
+    return freshHome(input);
+  }
+
+  function freshHome(input: Incoming): PanelResult {
+    return { ...show(input, home(), staleMenuBanner("unknown")), answer: callbackAnswer("unknown") };
   }
 
   function confirm(input: Incoming, name: string, args: Record<string, string>): PanelResult {
-    if (!DESTRUCTIVE.has(name)) return { answer: callbackAnswer("unknown") };
+    if (!DESTRUCTIVE.has(name)) return freshHome(input);
     return show(input, {
       text: confirmText(name, args),
       rows: [
@@ -123,7 +142,7 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
 
   function beginWait(input: Incoming, args: Record<string, string>): PanelResult {
     const kind = args.kind ?? "";
-    if (!kind) return { answer: callbackAnswer("unknown") };
+    if (!kind) return freshHome(input);
     waiting.set(input.userId, { kind, args, expiresAt: hooks.now() + WAIT_MS });
     return show(input, {
       text: waitText(kind),
@@ -133,7 +152,7 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
 
   async function finishExec(input: Incoming, args: Record<string, string>): Promise<PanelResult> {
     const name = args.name ?? "";
-    if (!DESTRUCTIVE.has(name)) return { answer: callbackAnswer("unknown") };
+    if (!DESTRUCTIVE.has(name)) return freshHome(input);
     hooks.audit(name);
     const banner = await run(() => exec(hooks, name, args));
     const afterSend = hooks.consumeAfter();
@@ -159,10 +178,13 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
   }
 
   function show(input: Incoming, view: View, banner?: string): PanelResult {
-    const text = outboundText(banner ? `${banner}\n\n${view.text}` : view.text);
+    const text = view.keepTail
+      ? composeKeptTail(banner, view.text)
+      : outboundText(banner ? `${banner}\n\n${view.text}` : view.text);
     return {
       text,
       keyboard: bind(input.userId, view.rows),
+      ...(view.keepTail ? { keepTail: true } : {}),
       ...(input.kind === "callback" && input.messageId !== undefined ? { editMessageId: input.messageId } : {}),
     };
   }
@@ -172,14 +194,22 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
       row.map((button) => {
         const text = outboundText(button.text).slice(0, 60) || "Open";
         if (button.url) return { text, url: button.url };
-        const data = callbacks.put(
-          userId,
-          { op: button.op, args: button.args ?? {} },
-          button.confirm === true,
-        );
+        const args = button.args ?? {};
+        const encoded = button.confirm === true ? undefined : encodeButton(button.op, args, userId);
+        if (encoded) return { text, data: encoded };
+        const data = callbacks.put(userId, { op: button.op, args }, button.confirm === true);
         return { text, data };
       }),
     );
+  }
+
+  function resolveCallback(data: string, userId: string) {
+    const decoded = decodeButton(data);
+    if (decoded) {
+      if (decoded.userId !== userId) return { ok: false as const, reason: "user" as const };
+      return { ok: true as const, op: decoded.op, args: decoded.args };
+    }
+    return callbacks.read(data, userId);
   }
 
   return { handle };
@@ -425,6 +455,14 @@ function broadcast(hooks: ControlHooks): View {
 
 function logs(hooks: ControlHooks): View {
   const tty = hooks.tty();
+  return {
+    text: fitNewestLines(hooks.logs(), tty.text),
+    rows: logRows(tty),
+    keepTail: true,
+  };
+}
+
+function logRows(tty: { canToggle: boolean }): ButtonSpec[][] {
   const rows: ButtonSpec[][] = [[{ text: "Search", op: "wait", args: { kind: "logs", back: "logs" } }]];
   if (tty.canToggle) {
     rows.push([
@@ -433,7 +471,7 @@ function logs(hooks: ControlHooks): View {
     ]);
   }
   rows.push(back());
-  return { text: `${hooks.logs()}\n\n${tty.text}`, rows };
+  return rows;
 }
 
 function backups(hooks: ControlHooks): View {
@@ -621,6 +659,11 @@ async function immediate(hooks: ControlHooks, name: string, args: Record<string,
     default:
       return "That action is not available.";
   }
+}
+
+async function notify(ack: PanelAck | undefined, text?: string): Promise<void> {
+  if (!ack) return;
+  await ack(text);
 }
 
 async function run(fn: () => Promise<string>): Promise<string> {

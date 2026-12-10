@@ -1,32 +1,42 @@
-import { execFileSync } from "node:child_process";
-import { getEventListeners } from "node:events";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { EventEmitter, getEventListeners } from "node:events";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { Store } from "../src/store.js";
 import { OpsActivity } from "../src/ops/activity.js";
-import { TelegramClient } from "../src/ops/control/api.js";
+import { deliver, editNeedsNewMessage, TelegramClient } from "../src/ops/control/api.js";
 import { REFUSAL_TEXT, gateIncoming } from "../src/ops/control/auth.js";
 import { CallbackStore } from "../src/ops/control/callbacks.js";
 import { parseAllowedUserIds, resolveControlConfig, type ControlHints } from "../src/ops/control/config.js";
 import { listRequestQueue, newcomerCountSince, recentJoins, setRequestStatus } from "../src/ops/control/data.js";
 import { createControlHooks, type ControlContext } from "../src/ops/control/hooks.js";
-import { imagineStatusLine, logTail, publicUnreleasedNotes, readLogWindow, safeGithubUrl } from "../src/ops/control/info.js";
+import {
+  fetchOpenPulls,
+  fetchUndeployed,
+  GITHUB_LOOKUP_MS,
+  imagineStatusLine,
+  logTail,
+  publicUnreleasedNotes,
+  readLogWindow,
+  safeGithubUrl,
+} from "../src/ops/control/info.js";
 import { monitorTick } from "../src/ops/control/monitor.js";
 import { createControlPanel } from "../src/ops/control/panel.js";
-import { AlertGate, formatAudit, outboundText, severityForOpsText } from "../src/ops/control/policy.js";
+import { AlertGate, fitNewestLines, formatAudit, outboundText, severityForOpsText } from "../src/ops/control/policy.js";
 import { QuietHours, inQuietHours, untilTomorrow } from "../src/ops/control/quiet.js";
-import { OPERATOR_RESTART_EXIT_CODE, restartMode } from "../src/ops/control/restart.js";
-import { abortableDelay } from "../src/ops/control/start.js";
+import { OPERATOR_RESTART_EXIT_CODE, requestProcessRestart, restartMode } from "../src/ops/control/restart.js";
+import { abortableDelay, startTelegramControl } from "../src/ops/control/start.js";
 import type { StreamAlertMemory } from "../src/ops/control/stream-alert.js";
 import type { ControlHooks, Incoming, PanelResult } from "../src/ops/control/types.js";
 import { updaterStateDir, UPDATER_MISSING, queueRollbackRequest, queueUpdateRequest, setUpdaterPin } from "../src/ops/control/updater.js";
 import { requestToTrigger, takeNextRequest } from "../src/update/requests.js";
 import { loadState } from "../src/update/state.js";
 import { dayKey, zonedParts } from "../src/ops/time.js";
-import { mkdirSync, readdirSync } from "node:fs";
+import { manualBackupCommand } from "../src/ops/backup.js";
 
 const roots: string[] = [];
 
@@ -190,6 +200,8 @@ describe("telegram control confirm and callbacks", () => {
     now += 61_000;
     const expired = await panel.handle(tap("5", confirmId));
     expect(expired.answer).toMatch(/expired/);
+    expect(expired.text).toMatch(/fresh menu/);
+    expect(button(expired, "Status")).toBeTruthy();
     expect(calls).toEqual([]);
 
     now += 1_000;
@@ -218,10 +230,12 @@ describe("telegram control confirm and callbacks", () => {
     );
     const raw = await panel.handle(tap("5", "restart"));
     expect(raw.answer).toMatch(/not valid/);
+    expect(raw.text).toMatch(/fresh menu/);
     const home = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "/menu" });
     const updates = await panel.handle(tap("5", button(home, "Updates")));
     const stolen = await panel.handle(tap("9", button(updates, "Restart bot")));
     expect(stolen.answer).toMatch(/not valid/);
+    expect(stolen.text).toMatch(/fresh menu/);
     expect(calls).toEqual([]);
   });
 
@@ -648,6 +662,62 @@ describe("telegram control restart", () => {
       execFileSync(process.execPath, [path.join("scripts", "control-restart.cjs"), "/bin/true"]),
     ).toThrow();
   });
+
+  it("starts the unit through sudo -n and the installed helper", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "x-combot-sudo-restart-"));
+    roots.push(root);
+    const record = path.join(root, "record");
+    const sudo = path.join(root, "sudo");
+    const helper = path.join(root, "xcombot-service-ctl");
+    writeFileSync(
+      sudo,
+      `#!/bin/sh\nprintf '%s\\n' "$@" >> "${record}"\nif [ "$3" = "is-active" ]; then exit 1; fi\nexit 0\n`,
+    );
+    writeFileSync(helper, "#!/bin/sh\nexit 0\n");
+    chmodSync(sudo, 0o755);
+    chmodSync(helper, 0o755);
+    execFileSync(process.execPath, [path.join("scripts", "control-restart.cjs"), sudo, "-n", helper], {
+      env: { ...process.env, XCOMBOT_CONTROL_RESTART_POLL_MS: "10", XCOMBOT_CONTROL_RESTART_ATTEMPTS: "3" },
+    });
+    const text = readFileSync(record, "utf8");
+    expect(text).toContain("-n");
+    expect(text).toContain("is-active");
+    expect(text).toContain("start");
+
+    const calls: string[][] = [];
+    const exits: number[] = [];
+    await requestProcessRestart({
+      root,
+      env: {},
+      existsImpl: (file) => file === "/usr/local/sbin/xcombot-service-ctl",
+      spawnImpl: recordingSpawn(calls, () => 0),
+      exit: (code) => exits.push(code),
+    });
+    expect(exits).toEqual([]);
+    expect(calls[0]).toEqual(["/usr/bin/sudo", "-n", "/usr/local/sbin/xcombot-service-ctl", "is-active"]);
+    expect(calls.some((argv) => argv.at(-1) === "stop")).toBe(true);
+    expect(calls.some((argv) => argv[0] === process.execPath && argv.includes("-n"))).toBe(true);
+
+    const local: string[][] = [];
+    await requestProcessRestart({
+      root,
+      env: { XCOMBOT_UPDATE_SYSTEMCTL: "/usr/bin/sudo -n /usr/local/sbin/xcombot-service-ctl" },
+      existsImpl: () => false,
+      spawnImpl: recordingSpawn(local, () => 0),
+      exit: () => undefined,
+    });
+    expect(local[0]?.[0]).toBe("/usr/bin/sudo");
+
+    const exitsOnly: number[] = [];
+    await requestProcessRestart({
+      root: path.join(root, "missing"),
+      env: {},
+      existsImpl: () => false,
+      spawnImpl: recordingSpawn([], () => 0),
+      exit: (code) => exitsOnly.push(code),
+    });
+    expect(exitsOnly).toEqual([OPERATOR_RESTART_EXIT_CODE]);
+  });
 });
 
 describe("telegram control transport", () => {
@@ -753,6 +823,485 @@ describe("telegram control review fixes", () => {
     expect(restarted).toBe(1);
   });
 });
+
+describe("telegram control stale menus, logs, and the poll loop", () => {
+  it("keeps a menu button after other taps, hours later, and a restart", async () => {
+    let now = 1_700_000_000_000;
+    const callbacks = new CallbackStore(() => now);
+    const panel = createControlPanel(baseHooks({ logs: () => "LOG-SCREEN" }), callbacks);
+    const home = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "/menu" });
+    const logsId = button(home, "Logs");
+    for (let i = 0; i < 600; i += 1) callbacks.put("5", { op: "exec", args: { n: String(i) } }, true);
+    now += 5 * 60 * 60_000;
+    const same = await panel.handle(tap("5", logsId));
+    expect(same.text).toContain("LOG-SCREEN");
+
+    const restarted = createControlPanel(
+      baseHooks({ logs: () => "LOG-SCREEN" }),
+      new CallbackStore(() => now),
+    );
+    const again = await restarted.handle(tap("5", logsId));
+    expect(again.text).toContain("LOG-SCREEN");
+    expect(again.answer).toBeUndefined();
+
+    const stale = await restarted.handle(tap("5", "ab".repeat(8)));
+    expect(stale.answer).toMatch(/not valid/);
+    expect(stale.text).toMatch(/fresh menu/);
+    expect(button(stale, "Status")).toBeTruthy();
+  });
+
+  it("acks a callback before a slow screen finishes", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const order: string[] = [];
+    const callbacks = new CallbackStore(() => 1);
+    const panel = createControlPanel(
+      baseHooks({
+        approvals: async () => {
+          order.push("screen");
+          await gate;
+          return { text: "pending updates", canApprove: false };
+        },
+      }),
+      callbacks,
+    );
+    const home = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "/menu" });
+    let settled = false;
+    const pending = panel
+      .handle(tap("5", button(home, "Approvals")), async (text) => {
+        order.push(`ack:${text ?? ""}`);
+      })
+      .then((view) => {
+        settled = true;
+        return view;
+      });
+    await waitFor(() => order[0] === "ack:");
+    expect(settled).toBe(false);
+    release();
+    const view = await pending;
+    expect(view.text).toContain("pending updates");
+    expect(order[0]).toBe("ack:");
+  });
+
+  it("keeps the newest log lines and the console mode line", async () => {
+    const lines = Array.from({ length: 80 }, (_, index) => {
+      const label = `event-${String(index).padStart(3, "0")}`;
+      return `${label} ${"word ".repeat(12)}end`;
+    });
+    const fitted = fitNewestLines(lines.join("\n"), "Console mode: log.");
+    expect(fitted.length).toBeLessThanOrEqual(3500);
+    expect(fitted).toContain("event-079");
+    expect(fitted).toContain("Console mode: log.");
+    expect(fitted).not.toContain("event-000");
+
+    const callbacks = new CallbackStore(() => 1);
+    const panel = createControlPanel(
+      baseHooks({
+        logs: () => lines.join("\n"),
+        searchLogs: (word) => lines.filter((line) => line.includes(word)).join("\n") || "No matches.",
+        tty: () => ({ text: "Console mode: log.", canToggle: true }),
+        setTty: () => "Console mode is log. The monitor switches within a few seconds.",
+      }),
+      callbacks,
+    );
+    const home = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "/menu" });
+    const screen = await panel.handle(tap("5", button(home, "Logs")));
+    expect(screen.text).toContain("event-079");
+    expect(screen.text).toContain("Console mode: log.");
+    expect(screen.text).not.toContain("event-000");
+    expect(screen.text!.length).toBeLessThanOrEqual(3500);
+
+    const switched = await panel.handle(tap("5", button(screen, "Log")));
+    expect(switched.text).toMatch(/monitor switches/);
+    expect(switched.text).toContain("Console mode: log.");
+    expect(switched.text).toContain("event-079");
+    expect(switched.text).not.toContain("event-000");
+    expect(switched.text!.length).toBeLessThanOrEqual(3500);
+
+    const waiting = await panel.handle(tap("5", button(screen, "Search")));
+    const found = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "event-079" });
+    expect(waiting.text).toMatch(/search/i);
+    expect(found.text).toContain("event-079");
+    expect(found.text).toContain("Console mode: log.");
+    expect(found.text).not.toContain("event-000");
+  });
+
+  it("acknowledges a tap immediately and does not block the next one", async () => {
+    const store = new Store(":memory:");
+    const sent: string[] = [];
+    const base = context(store, sent);
+    let releaseGithub: () => void = () => undefined;
+    const githubGate = new Promise<void>((resolve) => {
+      releaseGithub = resolve;
+    });
+    let githubCalls = 0;
+    const githubFetch: typeof fetch = async () => {
+      githubCalls += 1;
+      await githubGate;
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    };
+    const methods: string[] = [];
+    const edits: string[] = [];
+    const bodies: Record<string, unknown>[] = [];
+    const queue = createUpdateQueue();
+    const telegramFetch: typeof fetch = async (url, init) => {
+      const method = String(url).split("/").pop()?.split("?")[0] ?? "";
+      methods.push(method);
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (method === "editMessageText" || method === "sendMessage") {
+        edits.push(String(body.text ?? ""));
+        bodies.push(body);
+      }
+      if (method !== "getUpdates") {
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      const batch = await queue.take(init?.signal);
+      return new Response(JSON.stringify({ ok: true, result: batch }), { status: 200 });
+    };
+    const panel = startTelegramControl({
+      config: resolveControlConfig(
+        { TELEGRAM_CONTROL_BOT_TOKEN: "123:test", TELEGRAM_CONTROL_ALLOWED_USER_IDS: "42" },
+        hints(base.config.root),
+      ),
+      sender: { enabled: false, send: async () => false },
+      gate: new AlertGate(base.quiet, 60_000, () => Date.now()),
+      quiet: base.quiet,
+      fetchImpl: telegramFetch,
+      context: { ...base, fetchImpl: githubFetch },
+    });
+    try {
+      queue.push({
+        update_id: 1,
+        message: { message_id: 1, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/menu" },
+      });
+      await waitFor(() => edits.some((text) => text.includes("x-combot control")));
+      const sentBody = bodies.find((body) => String(body.text ?? "").includes("x-combot control"));
+      expect(sentBody).toBeTruthy();
+      const approvals = keyboardData(sentBody, "Approvals");
+      const status = keyboardData(sentBody, "Status");
+      const before = methods.filter((method) => method === "answerCallbackQuery").length;
+      queue.push(callbackUpdate(2, "slow", approvals), callbackUpdate(3, "fast", status));
+      await waitFor(
+        () =>
+          methods.filter((method) => method === "answerCallbackQuery").length >= before + 2 &&
+          edits.some((text) => text.startsWith("Status:")),
+      );
+      expect(githubCalls).toBeGreaterThan(0);
+      expect(edits.some((text) => text.includes("Open pull requests"))).toBe(false);
+      releaseGithub();
+      await waitFor(() => edits.some((text) => text.includes("Open pull requests")));
+    } finally {
+      releaseGithub();
+      panel.stop();
+      store.close();
+    }
+  }, 15_000);
+
+  it("answers a callback from someone who is not allowed", async () => {
+    const store = new Store(":memory:");
+    const base = context(store, []);
+    const answered: string[] = [];
+    const messages: string[] = [];
+    const queue = createUpdateQueue();
+    const telegramFetch: typeof fetch = async (url, init) => {
+      const method = String(url).split("/").pop()?.split("?")[0] ?? "";
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (method === "answerCallbackQuery") answered.push(String(body.callback_query_id ?? ""));
+      if (method === "sendMessage") messages.push(String(body.text ?? ""));
+      if (method !== "getUpdates") {
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      const batch = await queue.take(init?.signal);
+      return new Response(JSON.stringify({ ok: true, result: batch }), { status: 200 });
+    };
+    const panel = startTelegramControl({
+      config: resolveControlConfig(
+        { TELEGRAM_CONTROL_BOT_TOKEN: "123:test", TELEGRAM_CONTROL_ALLOWED_USER_IDS: "42" },
+        hints(base.config.root),
+      ),
+      sender: { enabled: false, send: async () => false },
+      gate: new AlertGate(base.quiet, 60_000, () => Date.now()),
+      quiet: base.quiet,
+      fetchImpl: telegramFetch,
+      context: base,
+    });
+    try {
+      queue.push({
+        update_id: 1,
+        callback_query: {
+          id: "cb-stranger",
+          from: { id: 7 },
+          data: "n~s.home~u.7",
+          message: { message_id: 3, chat: { id: 7, type: "private" } },
+        },
+      });
+      await waitFor(() => answered.includes("cb-stranger"));
+      expect(messages.some((text) => text.includes("private"))).toBe(true);
+    } finally {
+      panel.stop();
+      store.close();
+    }
+  }, 15_000);
+
+  it("does not send a second copy when the edit did not change, and logs API failures without the token", async () => {
+    const same: string[] = [];
+    await deliver(fakeClient(same, { ok: false, status: 400, description: "Bad Request: message is not modified" }), "5", {
+      text: "hello",
+      editMessageId: 3,
+    });
+    expect(same).toEqual([]);
+    const replaced: string[] = [];
+    await deliver(fakeClient(replaced, { ok: false, status: 400, description: "Bad Request: message to edit not found" }), "5", {
+      text: "hello",
+      editMessageId: 3,
+    });
+    expect(replaced).toEqual(["send"]);
+    expect(editNeedsNewMessage({ ok: false, status: 0 })).toBe(false);
+
+    const warnings: string[] = [];
+    const original = console.warn;
+    console.warn = (line?: unknown) => {
+      warnings.push(String(line));
+    };
+    try {
+      const token = "123:abc";
+      const client = new TelegramClient(token, async () => {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            description: `Bad Request near ${token} https://api.telegram.org/bot${token}/sendMessage`,
+          }),
+          { status: 400 },
+        );
+      });
+      await client.sendMessage("5", "hi");
+      const client2 = new TelegramClient(token, async () => {
+        throw new TypeError("fetch failed https://api.telegram.org/bot123:abc/getUpdates");
+      });
+      await client2.getUpdates(0, AbortSignal.timeout(1_000));
+    } finally {
+      console.warn = original;
+    }
+    const logged = warnings.join("\n");
+    expect(logged).toContain("sendMessage");
+    expect(logged).toContain("400");
+    expect(logged).toContain("getUpdates failed (0: TypeError)");
+    expect(logged).not.toContain("123:abc");
+    expect(logged).not.toContain("api.telegram.org");
+  });
+
+  it("runs the approvals lookups together and bounds each one", async () => {
+    expect(GITHUB_LOOKUP_MS).toBeLessThanOrEqual(3_000);
+    let active = 0;
+    let max = 0;
+    const fetchImpl: typeof fetch = async () => {
+      active += 1;
+      max = Math.max(max, active);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      active -= 1;
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    };
+    const store = new Store(":memory:");
+    const base = context(store, []);
+    mkdirSync(path.join(base.config.root, "scripts"));
+    writeFileSync(path.join(base.config.root, "scripts", "xcombot-update.ts"), "export {}\n");
+    const stateDir = path.join(base.config.root, ".xcombot-updater");
+    mkdirSync(stateDir);
+    writeFileSync(
+      path.join(stateDir, "state.json"),
+      JSON.stringify({
+        version: 1,
+        branch: "main",
+        currentSha: "a".repeat(40),
+        bad: [],
+        history: [],
+        builds: [],
+        announcedShas: [],
+        announcedGroups: {},
+      }),
+    );
+    const hooks = createControlHooks({ ...base, fetchImpl });
+    const view = await hooks.approvals();
+    expect(max).toBeGreaterThan(1);
+    expect(view.text).toContain("Open pull requests");
+    store.close();
+
+    const started = Date.now();
+    await expect(
+      fetchOpenPulls("0xmatt11/x-combot", (_url, init) => {
+        return new Promise((_resolve, reject) => {
+          const signal = init?.signal;
+          if (!signal) {
+            reject(new Error("missing signal"));
+            return;
+          }
+          signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+      }),
+    ).rejects.toThrow(/aborted/);
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThan(500);
+    expect(elapsed).toBeLessThan(7_000);
+    await expect(fetchUndeployed("0xmatt11/x-combot", "abc1234", fetchImpl)).resolves.toBeTruthy();
+  }, 12_000);
+
+  it("runs backup through the sudo helper and does not page when it cannot start", async () => {
+    expect(manualBackupCommand("/usr/local/sbin/xcombot-backup.sh", () => false)).toBe(
+      "/usr/local/sbin/xcombot-backup.sh",
+    );
+    expect(manualBackupCommand("/usr/local/sbin/xcombot-backup.sh", (file) => file.endsWith("xcombot-backup"))).toBe(
+      "/usr/bin/sudo -n /usr/local/sbin/xcombot-backup",
+    );
+    expect(manualBackupCommand("/bin/true", () => true)).toBe("/bin/true");
+
+    const store = new Store(":memory:");
+    const alerts: string[] = [];
+    const calls: string[][] = [];
+    const hooks = createControlHooks({
+      ...context(store, []),
+      backupCommand: "/usr/local/sbin/xcombot-backup.sh",
+      backupTimeoutMs: 5_000,
+      onBackupFailed: () => alerts.push("critical"),
+      fileExists: (file) => file === "/usr/local/sbin/xcombot-backup",
+      spawnImpl: ((file: string, args?: readonly string[]) => {
+        calls.push([file, ...(args ?? [])]);
+        const child = new EventEmitter() as ChildProcess;
+        const stderr = new PassThrough();
+        child.stderr = stderr;
+        child.kill = () => true;
+        queueMicrotask(() => {
+          stderr.end();
+          child.emit("close", 0, null);
+        });
+        return child;
+      }) as typeof spawn,
+    });
+    expect(await hooks.runBackup()).toBe("Backup finished.");
+    expect(calls[0]).toEqual(["/usr/bin/sudo", "-n", "/usr/local/sbin/xcombot-backup"]);
+    expect(alerts).toEqual([]);
+
+    const denied = createControlHooks({
+      ...context(store, []),
+      backupCommand: "/usr/local/sbin/xcombot-backup.sh",
+      backupTimeoutMs: 5_000,
+      onBackupFailed: () => alerts.push("critical"),
+      fileExists: () => false,
+    });
+    const line = await denied.runBackup();
+    expect(line).toMatch(/not allowed/);
+    expect(alerts).toEqual([]);
+
+    const failed = createControlHooks({
+      ...context(store, []),
+      backupCommand: "/bin/false",
+      backupTimeoutMs: 5_000,
+      onBackupFailed: () => alerts.push("critical"),
+      fileExists: () => false,
+    });
+    expect(await failed.runBackup()).toBe("Backup failed.");
+    expect(alerts).toEqual(["critical"]);
+    store.close();
+  });
+
+  it("says when the console mode will show up on the monitor", () => {
+    const store = new Store(":memory:");
+    const base = context(store, []);
+    const hooks = createControlHooks({ ...base, unitExists: () => true });
+    expect(hooks.setTty("log")).toMatch(/within a few seconds/);
+    expect(readFileSync(base.config.consoleModePath, "utf8")).toContain("log");
+    store.close();
+  });
+});
+
+function recordingSpawn(records: string[][], codeFor: (args: string[]) => number): typeof spawn {
+  return ((file: string, args?: readonly string[]) => {
+    const argv = [...(args ?? [])];
+    records.push([file, ...argv]);
+    const child = new EventEmitter() as ChildProcess;
+    child.unref = () => child;
+    child.kill = () => true;
+    const code = codeFor(argv);
+    queueMicrotask(() => child.emit("close", code, null));
+    return child;
+  }) as typeof spawn;
+}
+
+function createUpdateQueue(): {
+  push(...updates: Record<string, unknown>[]): void;
+  take(signal?: AbortSignal | null): Promise<Record<string, unknown>[]>;
+} {
+  const inbound: Record<string, unknown>[] = [];
+  let notify: (() => void) | undefined;
+  return {
+    push(...updates) {
+      inbound.push(...updates);
+      const wake = notify;
+      notify = undefined;
+      wake?.();
+    },
+    async take(signal) {
+      while (inbound.length === 0 && !signal?.aborted) {
+        await new Promise<void>((resolve) => {
+          if (inbound.length > 0 || signal?.aborted) {
+            resolve();
+            return;
+          }
+          const wake = () => {
+            notify = undefined;
+            resolve();
+          };
+          notify = wake;
+          signal?.addEventListener("abort", wake, { once: true });
+        });
+      }
+      if (signal?.aborted && inbound.length === 0) return [];
+      return inbound.splice(0);
+    },
+  };
+}
+
+function callbackUpdate(id: number, callbackId: string, data: string): Record<string, unknown> {
+  return {
+    update_id: id,
+    callback_query: {
+      id: callbackId,
+      from: { id: 42 },
+      data,
+      message: { message_id: 9, chat: { id: 42, type: "private" } },
+    },
+  };
+}
+
+function keyboardData(body: Record<string, unknown> | undefined, label: string): string {
+  const markup = body?.reply_markup as { inline_keyboard?: { text?: string; callback_data?: string }[][] } | undefined;
+  for (const row of markup?.inline_keyboard ?? []) {
+    for (const button of row) {
+      if (button.text === label && button.callback_data) return button.callback_data;
+    }
+  }
+  throw new Error(`missing button ${label}`);
+}
+
+function fakeClient(sends: string[], edited: { ok: boolean; status: number; description?: string }): TelegramClient {
+  return {
+    answer: async () => ({ ok: true, status: 200 }),
+    editMessage: async () => edited,
+    sendMessage: async () => {
+      sends.push("send");
+      return { ok: true, status: 200 };
+    },
+  } as unknown as TelegramClient;
+}
+
+async function waitFor(predicate: () => boolean, ms = 4_000): Promise<void> {
+  const started = Date.now();
+  while (!predicate()) {
+    if (Date.now() - started > ms) throw new Error("timed out waiting for the control panel");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
 
 async function keyTick(failed: number, baseline: { count: number }): Promise<number> {
   const db = new Database(":memory:");

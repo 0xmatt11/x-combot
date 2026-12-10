@@ -17,6 +17,8 @@ export interface PanelResult {
   keyboard?: PanelButton[][];
   editMessageId?: number;
   answer?: string;
+  /** Keep the end of a long message. Log screens use this so the newest lines stay. */
+  keepTail?: boolean;
   afterSend?: () => void | Promise<void>;
 }
 

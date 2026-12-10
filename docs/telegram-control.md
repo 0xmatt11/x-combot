@@ -21,9 +21,11 @@ One process holds the control lock. A second poller stops instead of running bes
 
 Status, pending updates and open pull requests, the `!request` queue, release notes, groups, broadcast, host status, backups, logs, image and video switches, quiet hours, updates, and help. The rows stay in pairs, and Help is the last row. Each screen has a Back button. Button payloads are random ids stored in the process. They are not the command text. This menu does not link to any other bot.
 
-Restart, update, rollback, kick, ban, broadcast, season reset, and hard reset ask for a confirm button. It expires after 60 seconds and works once.
+Menu buttons keep working after a restart and after the process has handled other taps. A button that cannot run (a confirm that expired, or a menu this process does not know) is replaced with a fresh home menu. Confirm buttons still expire after 60 seconds and work once.
 
-Kick and ban are local soft-mutes. X has no remove-member call. Restart exits `77` so the supervisor starts the bot again, or asks the updater's service helper to stop and start the unit when that helper is installed and the unit is active. The host is not rebooted.
+Kick and ban are local soft-mutes. X has no remove-member call. Restart uses the updater's service helper through `sudo -n` when `/usr/local/sbin/xcombot-service-ctl` is installed, the same command the updater uses. Otherwise it exits `77` so the supervisor starts the bot again. The host is not rebooted.
+
+A tap is acknowledged before the screen loads. A slow screen does not block the next tap. The approvals lookups run together and stop after a few seconds.
 
 ## Updates and announcements
 
@@ -55,13 +57,13 @@ Groups come from stored chat history. Mute, kick, and ban apply to a recent memb
 
 Broadcast asks for the text, then a confirm, then posts to one group or to the groups the bot already knows.
 
-`OPS_SECURITY_STATUS_COMMAND` is an optional program and arguments with no shell. Unset, the panel reads disk, load, memory, and temperature from the local system. Logs are the last 50 redacted lines, or a word search. When the dashboard unit is installed, Logs can switch the console between the status screen and the log. Tokens are removed with the same redaction as the status board.
+`OPS_SECURITY_STATUS_COMMAND` is an optional program and arguments with no shell. Unset, the panel reads disk, load, memory, and temperature from the local system. Logs are the newest redacted lines, or a word search that also keeps the newest matches. The console mode line stays at the end. Tokens are removed with the same redaction as the status board.
 
-Backups show the newest file in `OPS_BACKUP_DIR` (name, size, time) and can run `OPS_BACKUP_COMMAND`.
+When the dashboard unit is installed, Logs can switch the console between the status screen and the log. The reply says the monitor will switch within a few seconds. `scripts/tty1.sh` watches the mode file. Restart that unit once after upgrading so it is running the script that watches the file. The path can be moved with `X_COMBOT_TTY_MODE_FILE`. The mode file is `data/console-mode` (`dashboard` or `log`).
+
+Backups show the newest file in `OPS_BACKUP_DIR` (name, size, time). Run backup uses `sudo -n /usr/local/sbin/xcombot-backup` when that helper is installed, and otherwise `OPS_BACKUP_COMMAND`. A run that is not allowed to start does not send a critical alert. The one-time host setup is in [OPERATIONS.md](OPERATIONS.md).
 
 Image and video switches write `data/imagine-toggle.json`. The panel does not open a browser and does not call the billed image API. It only reports whether a Chrome profile or debugging URL is configured.
-
-The console mode file is `data/console-mode` (`dashboard` or `log`). `scripts/tty1.sh` reads it on the next start when the dashboard unit is installed. The path can be moved with `X_COMBOT_TTY_MODE_FILE`.
 
 ## Requests
 

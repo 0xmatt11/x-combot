@@ -1241,7 +1241,7 @@ These switches live in `config/default.yaml` under `ops:` and can be overridden 
 
 `!digest` is admin-only and off for every group until an admin runs it (`!digest on`, `!digest daily on`, `!digest weekly on`, `!digest off`). Nothing is scheduled until `OPS_DIGEST_ENABLED=true`. An optional flag in `.env.example` also copies each recap to the operator alert channel. Times use `America/New_York`.
 
-`!ops` and `!backup` are owner-only. `!ops` is the same summary as the console screen. `!backup` runs `OPS_BACKUP_COMMAND` (default `/usr/local/sbin/xcombot-backup.sh`) with no shell, then reports success or failure. A failure can also notify the operator alerts channel. The command string cannot contain shell metacharacters.
+`!ops` and `!backup` are owner-only. `!ops` is the same summary as the console screen. `!backup` runs `OPS_BACKUP_COMMAND` (default `/usr/local/sbin/xcombot-backup.sh`) with no shell, then reports success or failure. A failure can also notify the operator alerts channel. A run that is not allowed to start says so and does not send that alert. The command string cannot contain shell metacharacters. The private menu runs the same backup through `sudo -n` and `/usr/local/sbin/xcombot-backup` when that helper is installed. The one-time host setup is in [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ### Environment
 
@@ -1294,11 +1294,15 @@ A private menu on Telegram. It is off until `TELEGRAM_CONTROL_BOT_TOKEN` and `TE
 2. Send `/start` to that bot from the owner account. Telegram shows the numeric user id in the bot API or in a client that displays it. Put only that number in `TELEGRAM_CONTROL_ALLOWED_USER_IDS`. Several ids are comma-separated. A username is rejected at startup.
 3. Start the bot. `/start` or `/menu` opens the menu. Only a private chat from an allowed id is answered. Anyone else in a private chat gets one short refusal. Group chats are ignored.
 
-Restart exits `77`. The supervisor starts the process again. The host is not rebooted. When the updater's service helper is installed and the unit is active, restart stops and starts that unit instead of stacking a second process.
+Restart uses the updater's service helper through `sudo -n` when `/usr/local/sbin/xcombot-service-ctl` is installed and the unit is active. Otherwise it exits `77` and the supervisor starts the process again. The host is not rebooted.
 
-Update and rollback queue the same request files as `!update` and `!rollback`. Pause, resume, and announcement on/off use the updater's state file. Destructive actions (restart, update, rollback, kick, ban, broadcast, season reset, hard reset) ask for a confirm button that expires after one minute.
+Menu buttons keep working after a restart. A button that cannot run is replaced with a fresh home menu. A tap is acknowledged before the screen loads, and a slow screen does not block the next tap. Destructive actions (restart, update, rollback, kick, ban, broadcast, season reset, hard reset) ask for a confirm button that expires after one minute.
 
-Setup, the menu, quiet hours, and the alert list are in [docs/telegram-control.md](docs/telegram-control.md). A quiet chat does not alert while the live connection is up. The connection alert is one message per outage. The menu does not link to another bot. No chat command was added, so `!help` is unchanged.
+Update and rollback queue the same request files as `!update` and `!rollback`. Pause, resume, and announcement on/off use the updater's state file.
+
+The log view keeps the newest lines. Dashboard and Log write the console mode file, and the console script applies that mode within a few seconds. Restart the console unit once after upgrading so it is watching that file.
+
+Setup, the menu, quiet hours, and the alert list are in [docs/telegram-control.md](docs/telegram-control.md). A quiet chat does not alert while the live connection is up. The connection alert is one message per outage. The menu does not link to another bot. `!backup` says when it is not allowed to start. `!help` is otherwise unchanged.
 
 ### Pi console
 
@@ -1324,6 +1328,8 @@ Switch back to the raw log:
 sudo systemctl disable --now x-combot-dashboard.service
 sudo systemctl enable --now x-combot-console.service
 ```
+
+The private menu writes `data/console-mode` (`dashboard` or `log`). `scripts/tty1.sh` watches that file and switches the monitor within a few seconds. Restart the console unit once after upgrading so it is running that script.
 
 ### Restore
 

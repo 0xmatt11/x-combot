@@ -15,6 +15,21 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 
 ### Internal
 
+## v1.1.3 - 2026-12-10
+
+### Public
+
+- The owner's private menu still opens from an old button. A button that cannot run is replaced with a fresh menu.
+- The log view shows the newest lines, and the console switch shows up on the attached monitor.
+
+### Internal
+
+- A tap is acknowledged immediately, and a slow screen does not block the next tap. The approvals lookups run together and stop after a few seconds.
+- Run backup uses a non-interactive helper when that helper is installed. A run that is not allowed to start does not send a critical alert. The one-time host setup is in the operations doc.
+- Restart uses the same helper path as the updater.
+- An unchanged message is not sent again. API errors are logged without the request URL.
+- A callback from someone who is not allowed is acknowledged.
+
 ## v1.1.2 - 2026-12-09
 
 ### Internal

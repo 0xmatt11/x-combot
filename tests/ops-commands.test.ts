@@ -76,6 +76,31 @@ describe("ops commands", () => {
     expect(denied.replies).toEqual([]);
   });
 
+  it("does not alert when a backup is not allowed to start", async () => {
+    const store = new Store(":memory:");
+    stores.push(store);
+    const client = new MockXClient();
+    client.addUser(owner);
+    const backups: boolean[] = [];
+    const engine = new ModerationEngine(store, client, runtime(), undefined, {
+      opsConfig: defaultOpsConfig(),
+      backupRunner: async () => ({ ok: false, code: null, timedOut: false, permission: true }),
+      onBackup: (ok) => backups.push(ok),
+    });
+    const backup = await engine.processEvent(message({ id: "5", senderId: owner.id, text: "!backup" }));
+    expect(backup.replies[0]).toMatch(/not allowed/);
+    expect(backups).toEqual([]);
+
+    const failed = new ModerationEngine(store, client, runtime(), undefined, {
+      opsConfig: defaultOpsConfig(),
+      backupRunner: async () => ({ ok: false, code: 1, timedOut: false }),
+      onBackup: (ok) => backups.push(ok),
+    });
+    const ran = await failed.processEvent(message({ id: "6", senderId: owner.id, text: "!backup" }));
+    expect(ran.replies[0]).toContain("Backup failed.");
+    expect(backups).toEqual([false]);
+  });
+
   it("searches this chat, saves a quote, and catch-up uses stored history", async () => {
     const store = new Store(":memory:");
     stores.push(store);

@@ -1,0 +1,2 @@
+# Manual backup from the control panel. No shell and no other commands.
+@SERVICE_USER@ ALL=(root) NOPASSWD: /usr/local/sbin/xcombot-backup
