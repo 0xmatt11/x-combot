@@ -9,7 +9,7 @@ The bot does delete messages. `!purge`, soft-mute, `!del`, and the 15-minute com
 ## What it actually does
 
 - Welcomes joins and announces leaves (`@{username} has left`) in that same chat. A voluntary leave and a remove look the same to the API. The bot does not announce itself. A reconnect or restart does not repeat a leave it already announced.
-- Public `!help` lists the commands people use most, one short line each, and ends with the repo link. `!help all` and `!commands` print the full list. Admin commands are `!admin` only.
+- Public `!help` is a short grouped list and ends with the repo link. A command that is turned off is left out. `!help all` and `!commands` print the full list. Admin commands are `!admin` only.
 - Admin commands: warn, kick (soft-mute only), mute, delete, purge, notes, per-group settings, admin allowlist. They are listed by `!admin`, not by `!help`. `!auth` and `!status` are owner-only (`BOT_OWNER_ID`). Admins cannot run them. `!auth` unlocks a new encrypted Chat group; until that account sends it, the group stays silent. `!status` is the health snapshot.
 - `!cheese` posts a few kitten photos and a few cheese photos (separate images, not one combined picture). Search is DuckDuckGo, then Bing, then Reddit. Extra words are ignored. It does not open grok.com/imagine and it does not call api.x.ai.
 - `!meow` posts one random cute kitten photo. `!meow 5` posts that many in one message (max 100; a higher count is clamped and the bot says so). A bad count gets a short usage hint. Cataas is tried first (a still tagged kitten and cute). If that fails, it uses the Wikimedia bank (`config/kitten-bank.txt`). The post is the image only. It does not open grok.com/imagine and it does not call api.x.ai.
@@ -289,7 +289,18 @@ User command messages auto-delete after 15 minutes when the API allows. A muted 
 
 Encrypted Chat still posts the bot reply immediately as an `encryptReply` under the command, with the `@handle` mention. Fifteen minutes later the cleanup calls `POST /2/chat/conversations/:id/messages/delete` with `delete_for_all` and only that command's `sequence_id`. The id is read then from local history and `chat_message_index`, not from the value saved when the command arrived. A delete HTTP 400 is logged with the posted `sequence_ids` and `delete_message_action` (not the signature or keys) and retried once with the events-list sequence id when that id is different. The body does not include the reply's sequence id and does not send `media_hash_keys`. Chat delete removes the listed sequences only. The reply is its own message: `encryptReply` copies a `replying_to_preview` into the reply when it is sent, and the reply keeps its own text, mention entity, and media. Deleting the command does not delete or hide that reply. After the parent sequence is gone, the quote strip on the reply can show the command as deleted. The reply bubble stays in the chat with its text, pictures, and `@mention`. A command with no sequence id is skipped and logged. The `!auth` bang is deleted on that timer. The confirmation stays in the chat. The `chat_authorizations` row is what keeps the group unlocked.
 
-In chat, bare `!help` is the short list in `help_short` (`config/default.yaml`). `!help all` and `!commands` print the full `help` text, which is the list below. Later sections are the full behavior. `!set help` replaces that full list only, not the short menu.
+In chat, bare `!help` is the grouped list in `help_short` (`config/default.yaml`). With image and video generation off, that reply is:
+
+```text
+x-combot commands
+Chat:  !ask · !summarize · !search · !quote · !voice
+Fun:   !troll @user · !milady · !meow · !games
+Stats: !xp · !top · !leaderboard
+!rules · !help all for everything
+github.com/0xmatt11/x-combot
+```
+
+`!imagine` and `!video` are added to the chat line while that command is on, and left out while it is off. `!help all` and `!commands` print the full `help` text, which is the list below, and still mark an off command with `(off)`. Aliases such as `!catchup` and `!halloffame` stay in that full list and are not repeated on the short menu. Later sections are the full behavior. `!set help` replaces that full list only, not the short menu.
 
 **Fun**
 
@@ -688,7 +699,7 @@ When the clip is ready, encrypted Chat uploads the mp4 the same way as a photo (
 
 ## Turning Imagine off
 
-`!imagine` and `!video` stay on until someone turns them off on the machine that runs the bot. This is not a chat command, and it does not use the adult-photo switch. `!boobs` and `!ass` keep working. `!help` still lists both commands. When one is off, that line gains `(off)`, or `(off until 2026-10-19 10:00 ET)` when an expiry is still in the future. `!games` is the game catalog and does not include these two; the switch does not change that list.
+`!imagine` and `!video` stay on until someone turns them off on the machine that runs the bot. This is not a chat command, and it does not use the adult-photo switch. `!boobs` and `!ass` keep working. Bare `!help` lists each one on the chat line only while that command is on, and leaves a turned-off command out. `!help all` still lists both. When one is off, that full-list line gains `(off)`, or `(off until 2026-10-19 10:00 ET)` when an expiry is still in the future. `!games` is the game catalog and does not include these two; the switch does not change that list.
 
 The state file is `data/imagine-toggle.json` (mode `0600`), next to the database. `data/` is gitignored. A custom `DATABASE_PATH` puts the file in that directory instead of `data/`. The bot stats the file when someone uses `!imagine`, `!video`, `!help`, or `!status`, and rereads it when the mtime changes, so a toggle applies without a restart. A missing or invalid file means both stay on.
 

@@ -3352,12 +3352,11 @@ export class ModerationEngine {
 
     switch (command.name) {
       case "help": {
-        const body = command.all
-          ? settings.help
-          : settings.helpShort?.trim() || settings.help;
+        const shortMenu = !command.all && Boolean(settings.helpShort?.trim());
+        const body = command.all ? settings.help : settings.helpShort?.trim() || settings.help;
         await this.reply(
           conversationId,
-          annotateImagineHelp(body.trim(), this.imagineToggle(nowMs)),
+          annotateImagineHelp(body.trim(), this.imagineToggle(nowMs), { omitDisabled: shortMenu }),
           actions,
         );
         return;

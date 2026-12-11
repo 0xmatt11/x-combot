@@ -15,6 +15,12 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 
 ### Internal
 
+## v1.1.4 - 2026-12-11
+
+### Public
+
+- Bare !help is a short grouped list. A command that is turned off is left out. !help all still lists every command.
+
 ## v1.1.3 - 2026-12-10
 
 ### Public
@@ -64,6 +70,7 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 ### Public
 
 - Group moderation, games, and image commands.
+- Newer encryption. Messages that failed to decrypt now show up.
 
 ### Internal
 

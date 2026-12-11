@@ -248,21 +248,57 @@ export function formatImagineToggleIso(ms: number): string {
  * Mark `!imagine` / `!video` lines when that command is off.
  * A future `until` is included. Enabled commands stay as written.
  * A help text that dropped the line gains one so the off state is still visible.
+ * `omitDisabled` is the short menu: drop the command instead of marking it.
+ * A grouped line loses that token. A line that is only the command is removed.
  */
-export function annotateImagineHelp(help: string, state: Pick<ImagineToggleState, "image" | "video" | "until">): string {
-  let text = markHelpLine(help, "imagine", state.image, state.until);
-  text = markHelpLine(text, "video", state.video, state.until);
+export function annotateImagineHelp(
+  help: string,
+  state: Pick<ImagineToggleState, "image" | "video" | "until">,
+  options?: { omitDisabled?: boolean },
+): string {
+  const omitDisabled = options?.omitDisabled === true;
+  let text = markHelpLine(help, "imagine", state.image, state.until, omitDisabled);
+  text = markHelpLine(text, "video", state.video, state.until, omitDisabled);
   return text;
 }
 
-function markHelpLine(help: string, command: "imagine" | "video", enabled: boolean, until?: string): string {
+function markHelpLine(
+  help: string,
+  command: "imagine" | "video",
+  enabled: boolean,
+  until: string | undefined,
+  omitDisabled: boolean,
+): string {
   if (enabled) return help;
+  if (omitDisabled) return omitDisabledCommand(help, command);
   const suffix = until ? `(off until ${formatImagineToggleClock(until)})` : "(off)";
   const pattern = new RegExp(`^([ \\t]*!${command}\\b[^\\n]*)$`, "m");
   if (pattern.test(help)) return help.replace(pattern, `$1 ${suffix}`);
   const extra = `!${command} ${suffix}`;
   if (!help.trim()) return extra;
   return help.endsWith("\n") ? `${help}${extra}` : `${help}\n${extra}`;
+}
+
+/** Drop one disabled command from a short menu. Never appends an `(off)` line. */
+function omitDisabledCommand(help: string, command: "imagine" | "video"): string {
+  const mentioned = new RegExp(`!${command}\\b`);
+  const dedicated = new RegExp(`^[ \\t]*!${command}\\b`);
+  const before = new RegExp(`\\s*·\\s*!${command}\\b`, "g");
+  const after = new RegExp(`!${command}\\b\\s*·\\s*`, "g");
+  const bare = new RegExp(`!${command}\\b`, "g");
+  const kept: string[] = [];
+  for (const line of help.split("\n")) {
+    if (!mentioned.test(line)) {
+      kept.push(line);
+      continue;
+    }
+    if (dedicated.test(line) && !line.includes("·")) continue;
+    let next = line.replace(before, "").replace(after, "").replace(bare, "");
+    next = next.replace(/[ \t]+$/g, "");
+    if (!next.trim() || /^[A-Za-z]+:\s*$/.test(next)) continue;
+    kept.push(next);
+  }
+  return kept.join("\n");
 }
 
 function effectOf(stored: StoredImagineToggle, nowMs: number, filePath: string): ImagineToggleState {
