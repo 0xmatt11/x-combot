@@ -22,26 +22,19 @@ rules: |
   2. No spam, floods, or unsolicited promo.
   3. Follow X's rules: https://help.x.com/rules-and-policies
 
-# Bare !help. `help` below is the full list (!help all / !commands).
+# Bare !help. Grouped. !imagine and !video stay on the chat line only
+# while that command is on; the bot drops a disabled one. `help` below is
+# the full list (!help all / !commands) and still marks those lines off.
 help_short: |
-  !ask — ask the bot
-  !rules — group rules
-  !summarize / !catchup — recap this chat
-  !search / !quote — find or save a line
-  Newer encryption — messages that failed to decrypt now show up
-  !imagine — make an image
-  !video — short video
-  !voice — speak a line
-  !troll @user — roast someone
-  !xp / !top — level and leaderboard
-  !leaderboard / !halloffame — season board
-  !games — game list
-  !milady / !meow — a meme or a kitten
-  !help all — every command (!commands)
-  More questions: https://github.com/0xmatt11/x-combot
+  x-combot commands
+  Chat:  !ask · !summarize · !search · !quote · !voice · !imagine · !video
+  Fun:   !troll @user · !milady · !meow · !games
+  Stats: !xp · !top · !leaderboard
+  !rules · !help all for everything
+  github.com/0xmatt11/x-combot
 
 help: |
-  Commands. / works like !. Your command deletes after 15 minutes; the reply stays. A muted member's new messages are deleted right away, even when they cannot be decrypted, and commands are not run. A mute with no duration lasts 6 hours. Older messages stay. Admin commands: !admin. Owner updates (!version, !update, !rollback, !updates, !announce) are owner-only and listed by !admin.
+  Commands. / works like !. !commands prints this list. Your command deletes after 15 minutes; the reply stays. A muted member's new messages are deleted right away, even when they cannot be decrypted, and commands are not run. A mute with no duration lasts 6 hours. Older messages stay. Admin commands: !admin. Owner updates (!version, !update, !rollback, !updates, !announce) are owner-only and listed by !admin.
 
   Fun
   !troll @user — add them to this chat's troll list. More than one can be on it. !troll all roasts anyone who talks here. !troll shows troll-all and who is enabled. !untroll @user removes them. !untroll all clears the list and troll-all (!untroll clear). A reply to the bot, @bot, or a !request answer is not roasted

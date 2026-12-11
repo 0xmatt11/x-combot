@@ -316,7 +316,7 @@ describe("chat media backup", () => {
     expect(calls).toBe(3);
     expect(sleeps).toContain(1000);
     expect(sleeps).toContain(5000);
-    expect(warn.mock.calls.some((call) => String(call[0]).includes("paused for 5000ms"))).toBe(true);
+    expect(warn.mock.calls.some((call: unknown[]) => String(call[0]).includes("paused for 5000ms"))).toBe(true);
     expect(history.mediaRecorded(GROUP, "msg-retry", 1)).toBe(true);
     store.close();
   });
@@ -360,8 +360,8 @@ describe("chat media backup", () => {
     expect(calls).toBe(CHAT_MEDIA_BACKUP_ATTEMPTS);
     expect(history.mediaRecorded(GROUP, "msg-fail", 1)).toBe(false);
     expect(history.mediaRecorded(GROUP, "msg-big", 1)).toBe(false);
-    expect(warn.mock.calls.some((call) => String(call[0]).includes("Chat media backup failed"))).toBe(true);
-    expect(warn.mock.calls.some((call) => String(call[0]).includes("skipped"))).toBe(true);
+    expect(warn.mock.calls.some((call: unknown[]) => String(call[0]).includes("Chat media backup failed"))).toBe(true);
+    expect(warn.mock.calls.some((call: unknown[]) => String(call[0]).includes("skipped"))).toBe(true);
     const before = calls;
     backup.note({
       conversationId: GROUP,
@@ -406,7 +406,7 @@ describe("chat media backup", () => {
     backup.note(note);
     await backup.drain();
     expect(downloads).toBe(0);
-    expect(warn.mock.calls.some((call) => String(call[0]).includes("not loaded"))).toBe(true);
+    expect(warn.mock.calls.some((call: unknown[]) => String(call[0]).includes("not loaded"))).toBe(true);
     ready = true;
     backup.note(note);
     await backup.drain();
@@ -691,7 +691,7 @@ describe("older chat media backfill", () => {
 
   function logged(): string {
     return [...(info?.mock.calls ?? []), ...(warn?.mock.calls ?? [])]
-      .map((call) => call.map((part) => String(part)).join(" "))
+      .map((call: unknown[]) => call.map((part: unknown) => String(part)).join(" "))
       .join("\n");
   }
 

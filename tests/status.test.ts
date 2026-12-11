@@ -430,7 +430,7 @@ describe("!status command", () => {
     expect(help).not.toMatch(/!status — owner only/);
     expect(help).not.toMatch(/!warn @user/);
     expect(help).not.toMatch(/Admin commands: !admin/);
-    expect(help).toMatch(/https:\/\/github\.com\/0xmatt11\/x-combot/);
+    expect(help).toMatch(/github\.com\/0xmatt11\/x-combot/);
     await engine.processEvent(message({ id: "help-all", text: "!help all" }), nowMs);
     const full = client.sent.at(-1)?.text ?? "";
     expect(full).not.toMatch(/!status — owner only/);
@@ -453,7 +453,7 @@ describe("!status command", () => {
 describe("readBuildVersion", () => {
   it("reads the package version and does not throw when git metadata is odd", () => {
     const build = readBuildVersion();
-    expect(build.version).toBe("1.1.3");
+    expect(build.version).toBe("1.1.4");
     if (build.sha) expect(build.sha).toMatch(/^[0-9a-f]{7}$/);
   });
 });

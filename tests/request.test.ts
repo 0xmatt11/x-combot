@@ -804,7 +804,7 @@ describe("!request help and env", () => {
         message({ id: "h2", senderId: alice.id, text: "!help" }),
       );
       expect(client.sent[1]?.text).not.toMatch(/!request <idea>/);
-      expect(client.sent[1]?.text).toMatch(/https:\/\/github\.com\/0xmatt11\/x-combot/);
+      expect(client.sent[1]?.text).toMatch(/github\.com\/0xmatt11\/x-combot/);
     } finally {
       store.close();
     }
