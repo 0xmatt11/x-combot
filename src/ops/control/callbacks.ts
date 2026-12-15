@@ -97,6 +97,7 @@ const KEY_CODE: Record<string, string> = {
   start: "x",
   end: "y",
   ref: "f",
+  value: "v",
 };
 const CODE_OP = Object.fromEntries(Object.entries(OP_CODE).map(([key, code]) => [code, key]));
 const CODE_KEY = Object.fromEntries(Object.entries(KEY_CODE).map(([key, code]) => [code, key]));

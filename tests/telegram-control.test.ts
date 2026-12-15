@@ -7,6 +7,13 @@ import { PassThrough } from "node:stream";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { Store } from "../src/store.js";
+import {
+  savedWelcomeCatchupMs,
+  selectChatPollInterval,
+  WELCOME_CATCHUP_SETTING_KEY,
+  welcomeCatchupEffect,
+} from "../src/chat/welcome-catchup.js";
+import { controlSetting } from "../src/ops/control/schema.js";
 import { OpsActivity } from "../src/ops/activity.js";
 import { deliver, editNeedsNewMessage, TelegramClient } from "../src/ops/control/api.js";
 import { REFUSAL_TEXT, gateIncoming } from "../src/ops/control/auth.js";
@@ -95,6 +102,8 @@ function baseHooks(partial: Partial<ControlHooks> = {}): ControlHooks {
     quiet: () => "quiet",
     setQuiet: () => "quiet set",
     clearQuiet: () => "quiet off",
+    welcome: () => "Welcome check\nEvery 5 minutes.",
+    setWelcome: (input) => `welcome ${input}`,
     muteAlerts: () => "muted alerts",
     clearAlertMute: () => "unmuted",
     updates: () => "Updater not installed\nRestart is still available.",
@@ -131,8 +140,224 @@ describe("telegram control menu", () => {
     const labels = (home.keyboard ?? []).map((row) => row.map((item) => item.text));
     expect(labels.flat()).not.toContain("Ask Hermes");
     expect(labels.at(-1)).toEqual(["Help"]);
+    expect(labels.flat()).toContain("Welcome check");
     for (const row of labels.slice(0, -1)) expect(row).toHaveLength(2);
   });
+
+  it("shows the welcome check and saves a new interval from a preset or a typed length", async () => {
+    const saved: string[] = [];
+    const callbacks = new CallbackStore(() => 1_700_000_000_000);
+    const panel = createControlPanel(
+      baseHooks({
+        welcome: () => "Welcome check\nRunning every 5 minutes, the YAML default (activity.poll_interval_ms).",
+        setWelcome: (input) => {
+          if (input === "10 seconds" || input === "20 minutes" || input === "5") {
+            return "Send a length from 30 seconds to 15 minutes. For example, 90 seconds or 2 minutes.";
+          }
+          saved.push(input);
+          return `Catch-up is ${input}. The next check uses it.`;
+        },
+      }),
+      callbacks,
+    );
+    const home = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "/menu" });
+    const screen = await panel.handle(tap("5", button(home, "Welcome check")));
+    expect(screen.text).toMatch(/Running every 5 minutes/);
+    expect(screen.text).toMatch(/YAML default/);
+    const minute = button(screen, "1 minute");
+    expect(minute).toMatch(/^d~a\.welcome~s\.welcome~v\.1m~u\.5$/);
+
+    const set = await panel.handle(tap("5", minute));
+    expect(saved).toEqual(["1m"]);
+    expect(set.text).toMatch(/Catch-up is 1m/);
+    expect(set.text).toMatch(/Running every 5 minutes/);
+
+    const restarted = createControlPanel(
+      baseHooks({
+        welcome: () => "Welcome check\nRunning every 1 minute, set from this menu.",
+        setWelcome: (input) => {
+          saved.push(input);
+          return `Catch-up is ${input}.`;
+        },
+      }),
+      new CallbackStore(() => 1_700_000_000_000),
+    );
+    const again = await restarted.handle(tap("5", minute));
+    expect(again.text).toMatch(/Running every 1 minute/);
+    expect(saved).toEqual(["1m", "1m"]);
+
+    const custom = await panel.handle(tap("5", button(screen, "Custom")));
+    expect(custom.text).toMatch(/90 seconds or 2 minutes/);
+    expect(custom.text).toMatch(/30 seconds to 15 minutes/);
+    const typed = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "2 minutes" });
+    expect(saved).toContain("2 minutes");
+    expect(typed.text).toMatch(/Catch-up is 2 minutes/);
+
+    await panel.handle(tap("5", button(typed, "Custom")));
+    const rejected = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "10 seconds" });
+    expect(rejected.text).toMatch(/30 seconds to 15 minutes/);
+    expect(saved).not.toContain("10 seconds");
+  });
+});
+
+describe("welcome check persistence", () => {
+  it("stores the interval in the database and the next process reads it back", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "x-combot-welcome-db-"));
+    roots.push(dir);
+    const file = path.join(dir, "bot.sqlite");
+    const store = new Store(file);
+    const applied: number[] = [];
+    const hooks = createControlHooks({
+      ...context(store, []),
+      welcomeCatchup: {
+        yamlMs: 300_000,
+        activityOn: true,
+        apply(ms) {
+          applied.push(ms);
+          return "live";
+        },
+      },
+    });
+    expect(hooks.welcome()).toMatch(/5 minutes/);
+    expect(hooks.welcome()).toMatch(/YAML default/);
+    expect(hooks.welcome()).toMatch(/restart is not required/i);
+    expect(hooks.setWelcome("10 seconds")).toMatch(/30 seconds to 15 minutes/);
+    expect(hooks.setWelcome("5")).toMatch(/^Send a number and a unit/);
+    expect(hooks.setWelcome("20 minutes")).toMatch(/15 minutes/);
+    expect(applied).toEqual([]);
+    expect(controlSetting(store.db, WELCOME_CATCHUP_SETTING_KEY)).toBeUndefined();
+
+    expect(hooks.setWelcome("1 minute")).toMatch(/Catch-up is 1 minute/);
+    expect(hooks.setWelcome("1 minute")).toMatch(/next check uses it/);
+    expect(applied).toEqual([60_000, 60_000]);
+    expect(controlSetting(store.db, WELCOME_CATCHUP_SETTING_KEY)).toBe("60000");
+    store.close();
+
+    const again = new Store(file);
+    const saved = savedWelcomeCatchupMs(controlSetting(again.db, WELCOME_CATCHUP_SETTING_KEY));
+    expect(
+      selectChatPollInterval({
+        activityOn: true,
+        savedMs: saved,
+        yamlMs: 300_000,
+        primaryMs: 12_000,
+      }),
+    ).toBe(60_000);
+    const reopened = createControlHooks({
+      ...context(again, []),
+      welcomeCatchup: {
+        yamlMs: 300_000,
+        activityOn: true,
+        apply: () => "live",
+      },
+    });
+    expect(reopened.welcome()).toMatch(/set from this menu/);
+    expect(reopened.welcome()).toMatch(/1 minute/);
+
+    const overridden = createControlHooks({
+      ...context(again, []),
+      welcomeCatchup: {
+        yamlMs: 300_000,
+        envMs: 45_000,
+        activityOn: true,
+        apply() {
+          return welcomeCatchupEffect({ envMs: 45_000, activityOn: true, pollerReady: true });
+        },
+      },
+    });
+    expect(overridden.welcome()).toMatch(/CHAT_POLL_INTERVAL_MS/);
+    expect(overridden.welcome()).toMatch(/45 seconds/);
+    expect(overridden.setWelcome("2 minutes")).toMatch(/removed and the bot restarts/);
+    expect(controlSetting(again.db, WELCOME_CATCHUP_SETTING_KEY)).toBe("120000");
+    expect(welcomeCatchupEffect({ envMs: 45_000, activityOn: true, pollerReady: true })).toBe("env");
+
+    const inactive = createControlHooks({
+      ...context(again, []),
+      welcomeCatchup: {
+        yamlMs: 300_000,
+        activityOn: false,
+        apply() {
+          return welcomeCatchupEffect({ activityOn: false, pollerReady: true });
+        },
+      },
+    });
+    expect(inactive.welcome()).toMatch(/Activity is off/);
+    expect(inactive.setWelcome("default")).toMatch(/restart/);
+    expect(controlSetting(again.db, WELCOME_CATCHUP_SETTING_KEY)).toBeUndefined();
+    again.close();
+  });
+
+  it("answers only an allowed owner and ignores a welcome button from anyone else", async () => {
+    const store = new Store(":memory:");
+    const base = context(store, []);
+    const applied: number[] = [];
+    const messages: string[] = [];
+    const queue = createUpdateQueue();
+    const telegramFetch: typeof fetch = async (url, init) => {
+      const method = String(url).split("/").pop()?.split("?")[0] ?? "";
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (method === "editMessageText" || method === "sendMessage") messages.push(String(body.text ?? ""));
+      if (method !== "getUpdates") {
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      const batch = await queue.take(init?.signal);
+      return new Response(JSON.stringify({ ok: true, result: batch }), { status: 200 });
+    };
+    const panel = startTelegramControl({
+      config: resolveControlConfig(
+        { TELEGRAM_CONTROL_BOT_TOKEN: "123:test", TELEGRAM_CONTROL_ALLOWED_USER_IDS: "42" },
+        hints(base.config.root),
+      ),
+      sender: { enabled: false, send: async () => false },
+      gate: new AlertGate(base.quiet, 60_000, () => Date.now()),
+      quiet: base.quiet,
+      fetchImpl: telegramFetch,
+      context: {
+        ...base,
+        welcomeCatchup: {
+          yamlMs: 300_000,
+          activityOn: true,
+          apply(ms) {
+            applied.push(ms);
+            return "live" as const;
+          },
+        },
+      },
+    });
+    try {
+      queue.push({
+        update_id: 1,
+        message: { message_id: 1, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/menu" },
+      });
+      await waitFor(() => messages.some((text) => text.includes("x-combot control")));
+      const sent = messages.length;
+      queue.push(callbackUpdate(2, "open-welcome", "n~s.welcome~u.42"));
+      await waitFor(() => messages.length > sent && messages.some((text) => text.includes("Welcome check")));
+      expect(messages.some((text) => text.includes("YAML default"))).toBe(true);
+      queue.push(callbackUpdate(3, "set-minute", "d~a.welcome~s.welcome~v.1m~u.42"));
+      await waitFor(() => applied.length === 1 && messages.some((text) => text.includes("Catch-up is 1 minute")));
+      expect(applied).toEqual([60_000]);
+      expect(controlSetting(store.db, WELCOME_CATCHUP_SETTING_KEY)).toBe("60000");
+
+      const before = messages.length;
+      queue.push({
+        update_id: 4,
+        callback_query: {
+          id: "cb-stranger",
+          from: { id: 7 },
+          data: "d~a.welcome~s.welcome~v.30s~u.7",
+          message: { message_id: 3, chat: { id: 7, type: "private" } },
+        },
+      });
+      await waitFor(() => messages.length > before);
+      expect(messages.at(-1)).toBe(REFUSAL_TEXT);
+      expect(applied).toEqual([60_000]);
+      expect(controlSetting(store.db, WELCOME_CATCHUP_SETTING_KEY)).toBe("60000");
+    } finally {
+      panel.stop();
+      store.close();
+    }
+  }, 15_000);
 });
 
 describe("telegram control auth", () => {

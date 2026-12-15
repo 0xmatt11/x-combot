@@ -1,3 +1,4 @@
+import { welcomeCatchupPrompt } from "../../chat/welcome-catchup.js";
 import { log } from "../../log.js";
 import { callbackAnswer, decodeButton, encodeButton, staleMenuBanner, type CallbackStore } from "./callbacks.js";
 import { composeKeptTail, fitNewestLines, outboundText } from "./policy.js";
@@ -26,6 +27,7 @@ const HELP = [
   "Restart uses the updater's service helper when that helper is installed. Otherwise it exits so the supervisor starts the bot again. It does not reboot the host.",
   "Logs show the newest lines. Dashboard and Log switch the attached monitor within a few seconds.",
   "Quiet hours keep only critical alerts. Mute silences every alert until it ends.",
+  "Welcome check is how often a missed join is read after the live stream misses it. A new time is used on the next check. CHAT_POLL_INTERVAL_MS still wins over the menu.",
 ].join("\n\n");
 
 interface Wait {
@@ -98,6 +100,11 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
       const banner = parsed ? hooks.setQuiet(parsed.start, parsed.end) : "Send two hours, for example 22 7.";
       if (parsed) hooks.audit("quiet");
       return show(input, await render("quiet", {}), banner);
+    }
+    if (pending.kind === "welcome") {
+      const banner = hooks.setWelcome(text);
+      if (!banner.startsWith("Send ")) hooks.audit("welcome");
+      return show(input, await render("welcome", {}), banner);
     }
     return show(input, await render("home", {}));
   }
@@ -260,6 +267,8 @@ async function renderScreen(hooks: ControlHooks, screen: string, args: Record<st
       return imagine(hooks);
     case "quiet":
       return quiet(hooks);
+    case "welcome":
+      return welcome(hooks);
     case "updates":
       return updates(hooks);
     case "rollback":
@@ -298,6 +307,10 @@ function home(): View {
       [
         { text: "Quiet hours", op: "nav", args: { screen: "quiet" } },
         { text: "Updates", op: "nav", args: { screen: "updates" } },
+      ],
+      [
+        { text: "Welcome check", op: "nav", args: { screen: "welcome" } },
+        { text: "Set check", op: "wait", args: { kind: "welcome", back: "welcome" } },
       ],
       [{ text: "Help", op: "nav", args: { screen: "help" } }],
     ],
@@ -503,6 +516,31 @@ function imagine(hooks: ControlHooks): View {
   };
 }
 
+function welcome(hooks: ControlHooks): View {
+  return {
+    text: hooks.welcome(),
+    rows: [
+      [
+        { text: "30 seconds", op: "do", args: { name: "welcome", value: "30s", screen: "welcome" } },
+        { text: "1 minute", op: "do", args: { name: "welcome", value: "1m", screen: "welcome" } },
+      ],
+      [
+        { text: "2 minutes", op: "do", args: { name: "welcome", value: "2m", screen: "welcome" } },
+        { text: "5 minutes", op: "do", args: { name: "welcome", value: "5m", screen: "welcome" } },
+      ],
+      [
+        { text: "10 minutes", op: "do", args: { name: "welcome", value: "10m", screen: "welcome" } },
+        { text: "15 minutes", op: "do", args: { name: "welcome", value: "15m", screen: "welcome" } },
+      ],
+      [
+        { text: "Custom", op: "wait", args: { kind: "welcome", back: "welcome" } },
+        { text: "Use default", op: "do", args: { name: "welcome", value: "default", screen: "welcome" } },
+      ],
+      back(),
+    ],
+  };
+}
+
 function quiet(hooks: ControlHooks): View {
   return {
     text: hooks.quiet(),
@@ -596,6 +634,7 @@ function waitText(kind: string): string {
   if (kind === "announce") return "Send the replacement announcement text.";
   if (kind === "logs") return "Send a word to search the log.";
   if (kind === "quiet") return "Send the start and end hours, for example 22 7.";
+  if (kind === "welcome") return welcomeCatchupPrompt();
   return "Send the text.";
 }
 
@@ -665,6 +704,8 @@ async function immediate(hooks: ControlHooks, name: string, args: Record<string,
       return hooks.muteAlerts(args.which ?? "");
     case "unmute-alerts":
       return hooks.clearAlertMute();
+    case "welcome":
+      return hooks.setWelcome(args.value ?? "");
     default:
       return "That action is not available.";
   }

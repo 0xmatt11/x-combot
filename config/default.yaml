@@ -165,6 +165,8 @@ poll:
 # transport: stream (this process opens GET /2/activity/stream), webhook, or both.
 # When enabled, the Chat poller uses poll_interval_ms as a slow catch-up
 # (start-to-start; the next tick does not wait out the interval on top of the pass).
+# The owner's private menu can change this while Activity is on.
+# CHAT_POLL_INTERVAL_MS still wins. The menu stores its choice in the database.
 activity:
   enabled: false
   transport: stream

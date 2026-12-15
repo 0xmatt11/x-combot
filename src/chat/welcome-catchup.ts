@@ -1,0 +1,228 @@
+import { DEFAULT_ACTIVITY_CONFIG } from "../config.js";
+
+/** Stored in `control_settings`. Milliseconds, as a decimal integer. */
+export const WELCOME_CATCHUP_SETTING_KEY = "welcome_catchup_ms";
+
+/**
+ * Fastest interval the menu will save.
+ * Each check lists events for every tracked group. 30 seconds is slower than
+ * the no-Activity poll (12 seconds) and is the floor that still lets the owner
+ * go under a minute without turning the backup check into a tight loop.
+ */
+export const WELCOME_CATCHUP_MIN_MS = 30_000;
+
+/**
+ * Slowest interval the menu will save.
+ * A missed join waits up to one interval. 15 minutes still welcomes someone
+ * during the same conversation. Longer would leave catch-up effectively off.
+ * There is no off switch.
+ */
+export const WELCOME_CATCHUP_MAX_MS = 15 * 60_000;
+
+export type WelcomeCatchupSource = "env" | "menu" | "yaml";
+export type WelcomeCatchupEffect = "live" | "env" | "inactive";
+
+export interface WelcomeCatchupResolved {
+  appliedMs: number;
+  source: WelcomeCatchupSource;
+  /** In-range menu value, including when the env var is the one in use. */
+  savedMs?: number;
+  envMs?: number;
+  yamlMs: number;
+}
+
+const UNIT =
+  /^(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes)$/i;
+
+export function formatWelcomeDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return `${ms} ms`;
+  if (ms % 60_000 === 0) {
+    const minutes = ms / 60_000;
+    return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+  }
+  if (ms % 1_000 === 0) {
+    const seconds = ms / 1_000;
+    return seconds === 1 ? "1 second" : `${seconds} seconds`;
+  }
+  return `${Math.floor(ms)} ms`;
+}
+
+export function welcomeCatchupPrompt(): string {
+  return `Send how often to check for a missed join, for example 90 seconds or 2 minutes. The range is ${formatWelcomeDuration(WELCOME_CATCHUP_MIN_MS)} to ${formatWelcomeDuration(WELCOME_CATCHUP_MAX_MS)}.`;
+}
+
+export function welcomeCatchupInRange(ms: number): boolean {
+  return Number.isInteger(ms) && ms >= WELCOME_CATCHUP_MIN_MS && ms <= WELCOME_CATCHUP_MAX_MS;
+}
+
+/**
+ * A usable `CHAT_POLL_INTERVAL_MS`. Non-numeric and non-positive values are
+ * ignored. A value outside the menu range still wins: the env var is not clamped.
+ */
+export function envWelcomeCatchupMs(raw: number | undefined): number | undefined {
+  if (raw === undefined || !Number.isFinite(raw) || raw < 1) return undefined;
+  return Math.floor(raw);
+}
+
+/** A stored menu value inside the menu range. Anything else is ignored. */
+export function savedWelcomeCatchupMs(raw: string | undefined): number | undefined {
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const ms = Number(raw);
+  return welcomeCatchupInRange(ms) ? ms : undefined;
+}
+
+export function parseWelcomeCatchupInput(
+  text: string,
+): { ok: true; ms: number } | { ok: false; message: string } {
+  const range = `Send a length from ${formatWelcomeDuration(WELCOME_CATCHUP_MIN_MS)} to ${formatWelcomeDuration(WELCOME_CATCHUP_MAX_MS)}. For example, 90 seconds or 2 minutes.`;
+  const match = UNIT.exec(text.trim());
+  if (!match?.[1] || !match[2]) {
+    return {
+      ok: false,
+      message: `Send a number and a unit, for example 90 seconds or 2 minutes. ${range}`,
+    };
+  }
+  const amount = Number(match[1]);
+  const ms = match[2].toLowerCase().startsWith("m") ? amount * 60_000 : amount * 1_000;
+  if (!welcomeCatchupInRange(ms)) return { ok: false, message: range };
+  return { ok: true, ms };
+}
+
+/**
+ * Activity catch-up interval.
+ * `CHAT_POLL_INTERVAL_MS` wins, then the menu, then `activity.poll_interval_ms`.
+ */
+export function resolveWelcomeCatchup(input: {
+  envMs?: number;
+  savedMs?: number;
+  yamlMs: number;
+}): WelcomeCatchupResolved {
+  const yamlMs =
+    Number.isFinite(input.yamlMs) && input.yamlMs >= 1
+      ? Math.floor(input.yamlMs)
+      : DEFAULT_ACTIVITY_CONFIG.poll_interval_ms;
+  const envMs = envWelcomeCatchupMs(input.envMs);
+  const savedMs = input.savedMs !== undefined && welcomeCatchupInRange(input.savedMs) ? input.savedMs : undefined;
+  if (envMs !== undefined) {
+    return { appliedMs: envMs, source: "env", ...(savedMs !== undefined ? { savedMs } : {}), envMs, yamlMs };
+  }
+  if (savedMs !== undefined) {
+    return { appliedMs: savedMs, source: "menu", savedMs, yamlMs };
+  }
+  return { appliedMs: yamlMs, source: "yaml", yamlMs };
+}
+
+/**
+ * Interval passed to the chat poller.
+ * With Activity on, this is the welcome catch-up. With Activity off, the menu
+ * value is not the running poll: the regular interval (or the env var) is.
+ */
+export function selectChatPollInterval(input: {
+  activityOn: boolean;
+  envMs?: number;
+  savedMs?: number;
+  yamlMs: number;
+  primaryMs: number;
+}): number {
+  const envMs = envWelcomeCatchupMs(input.envMs);
+  if (!input.activityOn) return envMs ?? input.primaryMs;
+  return resolveWelcomeCatchup({
+    envMs,
+    savedMs: input.savedMs,
+    yamlMs: input.yamlMs,
+  }).appliedMs;
+}
+
+export function welcomeCatchupEffect(input: {
+  envMs?: number;
+  activityOn: boolean;
+  pollerReady: boolean;
+}): WelcomeCatchupEffect {
+  if (envWelcomeCatchupMs(input.envMs) !== undefined) return "env";
+  if (!input.activityOn || !input.pollerReady) return "inactive";
+  return "live";
+}
+
+/** Apply `ms` to the running poller only when the menu value is the one in use. */
+export function commitWelcomeCatchup(
+  poller: { setIntervalMs(ms: number, lockIdle?: boolean): void } | undefined,
+  ms: number,
+  input: { envMs?: number; activityOn: boolean },
+): WelcomeCatchupEffect {
+  const effect = welcomeCatchupEffect({
+    envMs: input.envMs,
+    activityOn: input.activityOn,
+    pollerReady: poller !== undefined,
+  });
+  if (effect === "live" && poller) poller.setIntervalMs(ms, true);
+  return effect;
+}
+
+export function describeWelcomeCatchup(input: {
+  yamlMs: number;
+  envMs?: number;
+  savedMs?: number;
+  activityOn: boolean;
+}): string {
+  const resolved = resolveWelcomeCatchup(input);
+  const lines = [
+    "Welcome check",
+    "If the live Activity stream misses a join, this is how long the bot waits before the catch-up poll reads it and sends the welcome.",
+  ];
+  if (resolved.source === "env") {
+    lines.push(
+      `Running every ${formatWelcomeDuration(resolved.appliedMs)} from CHAT_POLL_INTERVAL_MS.`,
+      "That variable wins over this menu and over activity.poll_interval_ms.",
+      "A value you save here is kept. It applies after that variable is removed and the bot restarts.",
+    );
+  } else if (!input.activityOn) {
+    const shown = resolved.savedMs ?? resolved.yamlMs;
+    const from = resolved.savedMs !== undefined ? "saved in this menu" : "the YAML default";
+    lines.push(
+      `Saved interval: ${formatWelcomeDuration(shown)} (${from}).`,
+      "Activity is off, so this backup check is not the poll that is running. Joins are read on the regular chat poll.",
+      "After Activity is turned on, restart once. This saved interval is then used on the next check, unless CHAT_POLL_INTERVAL_MS is set.",
+    );
+  } else if (resolved.source === "menu") {
+    lines.push(
+      `Running every ${formatWelcomeDuration(resolved.appliedMs)}, set from this menu.`,
+      "A new value is used on the next check. A rate-limit wait already in progress is left alone. A restart is not required.",
+    );
+  } else {
+    lines.push(
+      `Running every ${formatWelcomeDuration(resolved.appliedMs)}, the YAML default (activity.poll_interval_ms).`,
+      "A new value is used on the next check. A rate-limit wait already in progress is left alone. A restart is not required.",
+    );
+  }
+  if (resolved.savedMs !== undefined && resolved.source !== "menu") {
+    lines.push(`Saved menu value: ${formatWelcomeDuration(resolved.savedMs)}.`);
+  }
+  lines.push(
+    `YAML default: ${formatWelcomeDuration(resolved.yamlMs)}.`,
+    `You can set ${formatWelcomeDuration(WELCOME_CATCHUP_MIN_MS)} to ${formatWelcomeDuration(WELCOME_CATCHUP_MAX_MS)}.`,
+    "Shorter than that reads every group's events too often. Longer leaves a missed welcome waiting too long. There is no off switch.",
+  );
+  return lines.join("\n");
+}
+
+export function confirmWelcomeCatchup(
+  action: "set" | "clear",
+  ms: number,
+  effect: WelcomeCatchupEffect,
+  yamlMs: number,
+): string {
+  const label = formatWelcomeDuration(ms);
+  const yamlLabel = formatWelcomeDuration(yamlMs);
+  if (action === "clear") {
+    if (effect === "live") return `Back to the YAML default (${yamlLabel}). The next check uses it.`;
+    if (effect === "env") {
+      return "Cleared the saved interval. CHAT_POLL_INTERVAL_MS is still set, so the poller keeps using that until the variable is removed and the bot restarts.";
+    }
+    return `Cleared the saved interval. The YAML default is ${yamlLabel}. It is used when Activity is on, after a restart.`;
+  }
+  if (effect === "live") return `Catch-up is ${label}. The next check uses it.`;
+  if (effect === "env") {
+    return `Saved ${label}. CHAT_POLL_INTERVAL_MS is still set, so the poller keeps using that until the variable is removed and the bot restarts.`;
+  }
+  return `Saved ${label}. Activity is off, so this starts after Activity is turned on and the bot restarts.`;
+}

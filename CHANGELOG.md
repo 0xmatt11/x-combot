@@ -13,7 +13,11 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 
 ### Public
 
+- The owner's private menu shows how often a missed join is checked, and the owner can change it. The new time is used on the next check.
+
 ### Internal
+
+- That interval is stored in the bot database. A restart and an automatic update keep it. `CHAT_POLL_INTERVAL_MS` still wins over the menu and over `activity.poll_interval_ms`. The menu accepts 30 seconds through 15 minutes.
 
 ## v1.1.3 - 2026-12-10
 
