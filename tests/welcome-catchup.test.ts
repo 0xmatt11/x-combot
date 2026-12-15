@@ -200,6 +200,49 @@ describe("welcome catch-up poller", () => {
     expect(pulls).toBe(4);
   });
 
+  it("keeps a retry deadline that is shorter than the old interval", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let now = 5_000;
+    let pulls = 0;
+    const store = new Store(":memory:");
+    const poller = new ChatPoller(
+      {
+        pullNew: async () => {
+          pulls += 1;
+          now += 40_000;
+          if (pulls === 1) {
+            const error = new Error("HTTP 429") as Error & { status: number; retryAfterMs: number };
+            error.status = 429;
+            error.retryAfterMs = 120_000;
+            throw error;
+          }
+          return { events: [], newestId: "n", watermarkId: "n" };
+        },
+      } as unknown as ChatService,
+      store,
+      { processEvent: vi.fn() } as unknown as ModerationEngine,
+      300_000,
+      [GROUP],
+      50,
+      300_000,
+      { now: () => now },
+    );
+    track(poller, store);
+
+    await poller.tick();
+    expect(pulls).toBe(1);
+    expect(commitWelcomeCatchup(poller, 30_000, { activityOn: true })).toBe("live");
+    now += 30_000;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(pulls).toBe(1);
+    now += 90_000;
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(pulls).toBe(2);
+  });
+
   it("does not cut a rate-limit backoff short when the interval changes", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.spyOn(console, "info").mockImplementation(() => {});
