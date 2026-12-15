@@ -1,4 +1,11 @@
-import { welcomeCatchupPrompt } from "../../chat/welcome-catchup.js";
+import {
+  WELCOME_BACK_PROMPT,
+  WELCOME_CANCEL_PROMPT,
+  welcomeCatchupPrompt,
+  welcomeChoicePopup,
+  welcomeCustomPopup,
+  welcomeMenuSelection,
+} from "../../chat/welcome-catchup.js";
 import { log } from "../../log.js";
 import { callbackAnswer, decodeButton, encodeButton, staleMenuBanner, type CallbackStore } from "./callbacks.js";
 import { composeKeptTail, fitNewestLines, outboundText } from "./policy.js";
@@ -104,7 +111,7 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
     if (pending.kind === "welcome") {
       const banner = hooks.setWelcome(text);
       if (!banner.startsWith("Send ")) hooks.audit("welcome");
-      return show(input, await render("welcome", {}), banner);
+      return presentWelcome(input, await render("welcome", {}), banner);
     }
     return show(input, await render("home", {}));
   }
@@ -122,6 +129,11 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
     waiting.delete(input.userId);
     if (read.op === "wait") {
       const started = beginWait(input, read.args);
+      if ((read.args.kind ?? "") === "welcome") {
+        const answer = welcomeCustomPopup();
+        await notify(ack, answer);
+        return { ...started, answer };
+      }
       await notify(ack);
       return started;
     }
@@ -130,11 +142,18 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
       await notify(ack);
       return asked;
     }
+    // Welcome answers with the saved choice. An empty answer first would hide that toast,
+    // and a repeat tap does not change the message, so the toast is the confirmation.
+    const welcomeDo = read.op === "do" && (read.args.name ?? "") === "welcome";
     // Stop the spinner before any slow screen or command. The toast is empty on success.
-    await notify(ack);
+    if (!welcomeDo) await notify(ack);
     if (read.op === "nav") return show(input, await render(read.args.screen ?? "home", read.args));
     if (read.op === "exec") return finishExec(input, read.args);
-    if (read.op === "do") return finishDo(input, read.args);
+    if (read.op === "do") {
+      const done = await finishDo(input, read.args);
+      if (welcomeDo) await notify(ack, done.answer);
+      return done;
+    }
     log.info("Telegram control panel ignored a button (unknown).");
     return freshHome(input);
   }
@@ -182,7 +201,9 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
     hooks.audit(name);
     const banner = await run(() => immediate(hooks, name, args));
     const screen = args.screen || "home";
-    return show(input, await render(screen, args), banner);
+    const view = await render(screen, args);
+    if (name === "welcome") return presentWelcome(input, view, banner);
+    return show(input, view, banner);
   }
 
   async function render(screen: string, args: Record<string, string>): Promise<View> {
@@ -203,6 +224,13 @@ export function createControlPanel(hooks: ControlHooks, callbacks: CallbackStore
       ...(view.keepTail ? { keepTail: true } : {}),
       ...(input.kind === "callback" && input.messageId !== undefined ? { editMessageId: input.messageId } : {}),
     };
+  }
+
+  function presentWelcome(input: Incoming, view: View, banner: string): PanelResult {
+    const accepted = !banner.startsWith("Send ");
+    const text = accepted ? `${view.text}\n\n${banner}\n\n${WELCOME_BACK_PROMPT}` : `${banner}\n\n${view.text}`;
+    const answer = accepted ? welcomeChoicePopup(banner) : banner;
+    return { ...show(input, { ...view, text }), answer };
   }
 
   function bind(userId: string, rows: ButtonSpec[][]): PanelButton[][] {
@@ -517,24 +545,27 @@ function imagine(hooks: ControlHooks): View {
 }
 
 function welcome(hooks: ControlHooks): View {
+  const text = hooks.welcome();
+  const selected = welcomeMenuSelection(text);
+  const label = (name: string, choice: string) => (selected === choice ? `✓ ${name}` : name);
   return {
-    text: hooks.welcome(),
+    text,
     rows: [
       [
-        { text: "30 seconds", op: "do", args: { name: "welcome", value: "30s", screen: "welcome" } },
-        { text: "1 minute", op: "do", args: { name: "welcome", value: "1m", screen: "welcome" } },
+        { text: label("30 seconds", "30 seconds"), op: "do", args: { name: "welcome", value: "30s", screen: "welcome" } },
+        { text: label("1 minute", "1 minute"), op: "do", args: { name: "welcome", value: "1m", screen: "welcome" } },
       ],
       [
-        { text: "2 minutes", op: "do", args: { name: "welcome", value: "2m", screen: "welcome" } },
-        { text: "5 minutes", op: "do", args: { name: "welcome", value: "5m", screen: "welcome" } },
+        { text: label("2 minutes", "2 minutes"), op: "do", args: { name: "welcome", value: "2m", screen: "welcome" } },
+        { text: label("5 minutes", "5 minutes"), op: "do", args: { name: "welcome", value: "5m", screen: "welcome" } },
       ],
       [
-        { text: "10 minutes", op: "do", args: { name: "welcome", value: "10m", screen: "welcome" } },
-        { text: "15 minutes", op: "do", args: { name: "welcome", value: "15m", screen: "welcome" } },
+        { text: label("10 minutes", "10 minutes"), op: "do", args: { name: "welcome", value: "10m", screen: "welcome" } },
+        { text: label("15 minutes", "15 minutes"), op: "do", args: { name: "welcome", value: "15m", screen: "welcome" } },
       ],
       [
-        { text: "Custom", op: "wait", args: { kind: "welcome", back: "welcome" } },
-        { text: "Use default", op: "do", args: { name: "welcome", value: "default", screen: "welcome" } },
+        { text: label("Custom", "custom"), op: "wait", args: { kind: "welcome", back: "welcome" } },
+        { text: label("Use default", "default"), op: "do", args: { name: "welcome", value: "default", screen: "welcome" } },
       ],
       back(),
     ],
@@ -634,7 +665,7 @@ function waitText(kind: string): string {
   if (kind === "announce") return "Send the replacement announcement text.";
   if (kind === "logs") return "Send a word to search the log.";
   if (kind === "quiet") return "Send the start and end hours, for example 22 7.";
-  if (kind === "welcome") return welcomeCatchupPrompt();
+  if (kind === "welcome") return `${welcomeCatchupPrompt()}\n\n${WELCOME_CANCEL_PROMPT}`;
   return "Send the text.";
 }
 

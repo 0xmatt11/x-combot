@@ -7,6 +7,7 @@ import { ChatPoller } from "../src/chat/poller.js";
 import type { ChatService } from "../src/chat/service.js";
 import {
   commitWelcomeCatchup,
+  confirmWelcomeCatchup,
   describeWelcomeCatchup,
   envWelcomeCatchupMs,
   formatWelcomeDuration,
@@ -14,9 +15,13 @@ import {
   resolveWelcomeCatchup,
   savedWelcomeCatchupMs,
   selectChatPollInterval,
+  WELCOME_BACK_PROMPT,
   WELCOME_CATCHUP_MAX_MS,
   WELCOME_CATCHUP_MIN_MS,
   welcomeCatchupEffect,
+  welcomeChoicePopup,
+  welcomeCustomPopup,
+  welcomeMenuSelection,
 } from "../src/chat/welcome-catchup.js";
 import { Store } from "../src/store.js";
 import { isProtectedRel } from "../src/update/decide.js";
@@ -110,6 +115,43 @@ describe("welcome catch-up bounds and precedence", () => {
     expect(welcomeCatchupEffect({ envMs: 45_000, activityOn: true, pollerReady: true })).toBe("env");
     expect(welcomeCatchupEffect({ activityOn: true, pollerReady: true })).toBe("live");
     expect(welcomeCatchupEffect({ activityOn: false, pollerReady: true })).toBe("inactive");
+  });
+
+  it("marks the saved choice and keeps the confirmation short enough for a tap popup", () => {
+    expect(welcomeMenuSelection("Welcome check\nEvery 5 minutes.")).toBeUndefined();
+    expect(welcomeMenuSelection(describeWelcomeCatchup({ yamlMs: 300_000, activityOn: true }))).toBe("default");
+    expect(
+      welcomeMenuSelection(describeWelcomeCatchup({ yamlMs: 300_000, savedMs: 120_000, activityOn: true })),
+    ).toBe("2 minutes");
+    expect(
+      welcomeMenuSelection(
+        describeWelcomeCatchup({ yamlMs: 300_000, envMs: 300_000, savedMs: 120_000, activityOn: true }),
+      ),
+    ).toBe("2 minutes");
+    expect(
+      welcomeMenuSelection(describeWelcomeCatchup({ yamlMs: 300_000, envMs: 300_000, activityOn: true })),
+    ).toBe("default");
+    expect(
+      welcomeMenuSelection(describeWelcomeCatchup({ yamlMs: 300_000, savedMs: 90_000, activityOn: true })),
+    ).toBe("custom");
+    expect(
+      welcomeMenuSelection(describeWelcomeCatchup({ yamlMs: 300_000, savedMs: 120_000, activityOn: false })),
+    ).toBe("2 minutes");
+    expect(welcomeMenuSelection(describeWelcomeCatchup({ yamlMs: 300_000, activityOn: false }))).toBe("default");
+
+    for (const effect of ["live", "env", "inactive"] as const) {
+      for (const action of ["set", "clear"] as const) {
+        const confirmation = confirmWelcomeCatchup(action, 120_000, effect, 300_000);
+        const popup = welcomeChoicePopup(confirmation);
+        expect(popup.length).toBeLessThanOrEqual(180);
+        expect(popup.startsWith(confirmation)).toBe(true);
+      }
+    }
+    const overridden = welcomeChoicePopup(confirmWelcomeCatchup("set", 120_000, "env", 300_000));
+    expect(overridden).toMatch(/Saved 2 minutes/);
+    expect(overridden).toMatch(/CHAT_POLL_INTERVAL_MS is still set/);
+    expect(overridden).toContain(WELCOME_BACK_PROMPT);
+    expect(welcomeCustomPopup()).toMatch(/Tap Cancel to go back/);
   });
 
   it("keeps the saved interval in the database file an update does not replace", () => {

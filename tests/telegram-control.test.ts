@@ -198,6 +198,136 @@ describe("telegram control menu", () => {
     expect(rejected.text).toMatch(/30 seconds to 15 minutes/);
     expect(saved).not.toContain("10 seconds");
   });
+
+  it("confirms a welcome preset in the tap, marks it, and confirms the same tap again", async () => {
+    const store = new Store(":memory:");
+    const applied: number[] = [];
+    const hooks = createControlHooks({
+      ...context(store, []),
+      welcomeCatchup: {
+        yamlMs: 300_000,
+        envMs: 300_000,
+        activityOn: true,
+        apply(ms) {
+          applied.push(ms);
+          return welcomeCatchupEffect({ envMs: 300_000, activityOn: true, pollerReady: true });
+        },
+      },
+    });
+    const panel = createControlPanel(hooks, new CallbackStore(() => 1_700_000_000_000));
+    try {
+      const home = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "/menu" });
+      const screen = await panel.handle(tap("5", button(home, "Welcome check")));
+      expect(screen.text).toMatch(/CHAT_POLL_INTERVAL_MS/);
+      expect(button(screen, "✓ Use default")).toMatch(/^d~a\.welcome~s\.welcome~v\.default~u\.5$/);
+      const two = button(screen, "2 minutes");
+      expect(two).toMatch(/^d~a\.welcome~s\.welcome~v\.2m~u\.5$/);
+
+      const acks: (string | undefined)[] = [];
+      const first = await panel.handle(tap("5", two), async (text) => {
+        acks.push(text);
+      });
+      expect(applied).toEqual([120_000]);
+      expect(controlSetting(store.db, WELCOME_CATCHUP_SETTING_KEY)).toBe("120000");
+      expect(
+        selectChatPollInterval({
+          activityOn: true,
+          envMs: 300_000,
+          savedMs: 120_000,
+          yamlMs: 300_000,
+          primaryMs: 12_000,
+        }),
+      ).toBe(300_000);
+      expect(acks).toEqual([first.answer]);
+      expect(first.answer).toMatch(/Saved 2 minutes/);
+      expect(first.answer).toMatch(/CHAT_POLL_INTERVAL_MS is still set/);
+      expect(first.answer).toMatch(/Tap Back to leave this screen/);
+      expect(first.text).toMatch(/Saved 2 minutes/);
+      expect(first.text).toMatch(/CHAT_POLL_INTERVAL_MS is still set/);
+      expect(first.text).toMatch(/Tap Back to leave this screen/);
+      expect(first.text?.endsWith("Tap Back to leave this screen.")).toBe(true);
+      expect(button(first, "✓ 2 minutes")).toBe(two);
+      expect(() => button(first, "2 minutes")).toThrow(/missing button/);
+      expect(button(first, "Use default")).toMatch(/v\.default/);
+
+      const againAcks: (string | undefined)[] = [];
+      const second = await panel.handle(tap("5", button(first, "✓ 2 minutes")), async (text) => {
+        againAcks.push(text);
+      });
+      expect(second.text).toBe(first.text);
+      expect(second.answer).toBe(first.answer);
+      expect(againAcks).toEqual([first.answer]);
+      expect(button(second, "✓ 2 minutes")).toBe(two);
+      expect(applied).toEqual([120_000, 120_000]);
+
+      const customAcks: (string | undefined)[] = [];
+      const custom = await panel.handle(tap("5", button(second, "Custom")), async (text) => {
+        customAcks.push(text);
+      });
+      expect(customAcks).toEqual([custom.answer]);
+      expect(custom.answer).toMatch(/Send a custom length/);
+      expect(custom.answer).toMatch(/Tap Cancel to go back/);
+      expect(custom.text).toMatch(/90 seconds or 2 minutes/);
+      expect(custom.text).toMatch(/Tap Cancel to go back/);
+
+      const typed = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "90 seconds" });
+      expect(typed.text).toMatch(/Saved 90 seconds/);
+      expect(typed.text).toMatch(/CHAT_POLL_INTERVAL_MS is still set/);
+      expect(typed.text).toMatch(/Tap Back to leave this screen/);
+      expect(button(typed, "✓ Custom")).toMatch(/^w~b\.welcome~k\.welcome~u\.5$/);
+      expect(controlSetting(store.db, WELCOME_CATCHUP_SETTING_KEY)).toBe("90000");
+
+      const clearedAcks: (string | undefined)[] = [];
+      const cleared = await panel.handle(tap("5", button(typed, "Use default")), async (text) => {
+        clearedAcks.push(text);
+      });
+      expect(clearedAcks).toEqual([cleared.answer]);
+      expect(cleared.answer).toMatch(/Cleared the saved interval/);
+      expect(cleared.answer).toMatch(/CHAT_POLL_INTERVAL_MS is still set/);
+      expect(cleared.answer).toMatch(/Tap Back to leave this screen/);
+      expect(cleared.text).toMatch(/Tap Back to leave this screen/);
+      expect(button(cleared, "✓ Use default")).toBeTruthy();
+      expect(controlSetting(store.db, WELCOME_CATCHUP_SETTING_KEY)).toBeUndefined();
+
+      const clearedAgain = await panel.handle(tap("5", button(cleared, "✓ Use default")));
+      expect(clearedAgain.text).toBe(cleared.text);
+      expect(clearedAgain.answer).toBe(cleared.answer);
+      expect(applied).toEqual([120_000, 120_000, 90_000, 300_000, 300_000]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("confirms a live welcome preset without claiming an environment override", async () => {
+    const store = new Store(":memory:");
+    const applied: number[] = [];
+    const hooks = createControlHooks({
+      ...context(store, []),
+      welcomeCatchup: {
+        yamlMs: 300_000,
+        activityOn: true,
+        apply(ms) {
+          applied.push(ms);
+          return "live";
+        },
+      },
+    });
+    const panel = createControlPanel(hooks, new CallbackStore(() => 1_700_000_000_000));
+    try {
+      const home = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "/menu" });
+      const screen = await panel.handle(tap("5", button(home, "Welcome check")));
+      const set = await panel.handle(tap("5", button(screen, "2 minutes")));
+      expect(applied).toEqual([120_000]);
+      expect(set.answer).toMatch(/Catch-up is 2 minutes/);
+      expect(set.answer).toMatch(/next check uses it/);
+      expect(set.answer).not.toMatch(/CHAT_POLL_INTERVAL_MS/);
+      expect(set.text).toMatch(/Tap Back to leave this screen/);
+      expect(set.text).toMatch(/set from this menu/);
+      expect(button(set, "✓ 2 minutes")).toMatch(/^d~a\.welcome~s\.welcome~v\.2m~u\.5$/);
+    } finally {
+      store.close();
+    }
+  });
 });
 
 describe("welcome check persistence", () => {
@@ -353,6 +483,100 @@ describe("welcome check persistence", () => {
       expect(messages.at(-1)).toBe(REFUSAL_TEXT);
       expect(applied).toEqual([60_000]);
       expect(controlSetting(store.db, WELCOME_CATCHUP_SETTING_KEY)).toBe("60000");
+    } finally {
+      panel.stop();
+      store.close();
+    }
+  }, 15_000);
+
+  it("still confirms a repeated welcome preset when Telegram rejects the unchanged edit", async () => {
+    const store = new Store(":memory:");
+    const base = context(store, []);
+    const applied: number[] = [];
+    const answers: { id: string; text?: string }[] = [];
+    const edits: { text: string; buttons: string[] }[] = [];
+    const sends: string[] = [];
+    const seen = new Set<string>();
+    const queue = createUpdateQueue();
+    const telegramFetch: typeof fetch = async (url, init) => {
+      const method = String(url).split("/").pop()?.split("?")[0] ?? "";
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (method === "answerCallbackQuery") {
+        answers.push({
+          id: String(body.callback_query_id ?? ""),
+          ...(typeof body.text === "string" ? { text: body.text } : {}),
+        });
+      }
+      if (method === "editMessageText") {
+        const text = String(body.text ?? "");
+        const markup = body.reply_markup as { inline_keyboard?: { text?: string }[][] } | undefined;
+        const buttons = (markup?.inline_keyboard ?? []).flat().map((item) => String(item.text ?? ""));
+        edits.push({ text, buttons });
+        const repeat = text.includes("Tap Back to leave this screen.") && seen.has(text);
+        seen.add(text);
+        if (repeat) {
+          return new Response(JSON.stringify({ ok: false, description: "Bad Request: message is not modified" }), {
+            status: 400,
+          });
+        }
+      }
+      if (method === "sendMessage") sends.push(String(body.text ?? ""));
+      if (method !== "getUpdates") {
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      const batch = await queue.take(init?.signal);
+      return new Response(JSON.stringify({ ok: true, result: batch }), { status: 200 });
+    };
+    const panel = startTelegramControl({
+      config: resolveControlConfig(
+        { TELEGRAM_CONTROL_BOT_TOKEN: "123:test", TELEGRAM_CONTROL_ALLOWED_USER_IDS: "42" },
+        hints(base.config.root),
+      ),
+      sender: { enabled: false, send: async () => false },
+      gate: new AlertGate(base.quiet, 60_000, () => Date.now()),
+      quiet: base.quiet,
+      fetchImpl: telegramFetch,
+      context: {
+        ...base,
+        welcomeCatchup: {
+          yamlMs: 300_000,
+          envMs: 300_000,
+          activityOn: true,
+          apply(ms) {
+            applied.push(ms);
+            return welcomeCatchupEffect({ envMs: 300_000, activityOn: true, pollerReady: true });
+          },
+        },
+      },
+    });
+    try {
+      queue.push({
+        update_id: 1,
+        message: { message_id: 1, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/menu" },
+      });
+      await waitFor(() => sends.some((text) => text.includes("x-combot control")));
+      queue.push(callbackUpdate(2, "open-welcome", "n~s.welcome~u.42"));
+      await waitFor(() => edits.some((edit) => edit.text.includes("Welcome check")));
+      queue.push(callbackUpdate(3, "set-two", "d~a.welcome~s.welcome~v.2m~u.42"));
+      await waitFor(() => answers.some((answer) => answer.text?.includes("Saved 2 minutes")));
+      queue.push(callbackUpdate(4, "set-two-again", "d~a.welcome~s.welcome~v.2m~u.42"));
+      await waitFor(() => edits.filter((edit) => edit.text.includes("Tap Back to leave this screen.")).length >= 2);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      const first = answers.find((answer) => answer.id === "set-two");
+      const second = answers.find((answer) => answer.id === "set-two-again");
+      expect(first?.text).toMatch(/Saved 2 minutes/);
+      expect(first?.text).toMatch(/CHAT_POLL_INTERVAL_MS is still set/);
+      expect(first?.text).toMatch(/Tap Back to leave this screen/);
+      expect(second?.text).toBe(first?.text);
+      const confirmed = edits.filter((edit) => edit.text.includes("Tap Back to leave this screen."));
+      expect(confirmed[0]?.buttons).toContain("✓ 2 minutes");
+      expect(confirmed[1]?.text).toBe(confirmed[0]?.text);
+      expect(confirmed[1]?.buttons).toEqual(confirmed[0]?.buttons);
+      expect(sends.filter((text) => text.includes("Tap Back"))).toEqual([]);
+      expect(answers.find((answer) => answer.id === "open-welcome")?.text).toBeUndefined();
+      expect(applied).toEqual([120_000, 120_000]);
+      expect(controlSetting(store.db, WELCOME_CATCHUP_SETTING_KEY)).toBe("120000");
     } finally {
       panel.stop();
       store.close();

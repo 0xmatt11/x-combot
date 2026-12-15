@@ -14,10 +14,12 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 ### Public
 
 - The owner's private menu shows how often a missed join is checked, and the owner can change it. The new time is used on the next check.
+- Tapping a welcome-check time confirms that choice, marks it, and points back. Tapping the same time again confirms it again.
 
 ### Internal
 
 - That interval is stored in the bot database. A restart and an automatic update keep it. `CHAT_POLL_INTERVAL_MS` still wins over the menu and over `activity.poll_interval_ms`. The menu accepts 30 seconds through 15 minutes.
+- That confirmation says when `CHAT_POLL_INTERVAL_MS` is still the interval in use. The poll interval itself is unchanged.
 
 ## v1.1.3 - 2026-12-10
 

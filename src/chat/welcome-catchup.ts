@@ -226,3 +226,61 @@ export function confirmWelcomeCatchup(
   }
   return `Saved ${label}. Activity is off, so this starts after Activity is turned on and the bot restarts.`;
 }
+
+/** Preset labels on the welcome screen, in menu order. */
+export const WELCOME_PRESET_LABELS = [
+  "30 seconds",
+  "1 minute",
+  "2 minutes",
+  "5 minutes",
+  "10 minutes",
+  "15 minutes",
+] as const;
+
+export type WelcomePresetLabel = (typeof WELCOME_PRESET_LABELS)[number];
+/** `default` is no saved menu value. `custom` is a saved length that is not a preset. */
+export type WelcomeMenuSelection = WelcomePresetLabel | "custom" | "default";
+
+const PRESET_LABELS = new Set<string>(WELCOME_PRESET_LABELS);
+
+/**
+ * Which welcome button matches the saved menu value described on the screen.
+ * Undefined when `description` is not the welcome screen.
+ * The mark follows the saved choice, including when `CHAT_POLL_INTERVAL_MS` is what is running.
+ */
+export function welcomeMenuSelection(description: string): WelcomeMenuSelection | undefined {
+  const saved =
+    /Saved menu value: ([^.]+)\./.exec(description)?.[1] ??
+    /Running every ([^,]+), set from this menu\./.exec(description)?.[1] ??
+    /Saved interval: ([^(]+?) \(saved in this menu\)\./.exec(description)?.[1];
+  if (saved) {
+    const label = saved.trim();
+    if (PRESET_LABELS.has(label)) return label as WelcomePresetLabel;
+    return "custom";
+  }
+  const screen =
+    description.includes("YAML default") ||
+    description.includes("CHAT_POLL_INTERVAL_MS") ||
+    description.includes("Activity is off");
+  return screen ? "default" : undefined;
+}
+
+/** Shown under a saved choice, next to the existing Back button. */
+export const WELCOME_BACK_PROMPT = "Tap Back to leave this screen.";
+
+/** Shown on the custom-length prompt, next to Cancel. */
+export const WELCOME_CANCEL_PROMPT = "Tap Cancel to go back.";
+
+/**
+ * Callback toast. Telegram keeps 200 characters; the client sends 180.
+ * The screen still shows the full confirmation and the back prompt when this is shortened.
+ */
+export function welcomeChoicePopup(confirmation: string): string {
+  const combined = `${confirmation} ${WELCOME_BACK_PROMPT}`;
+  if (combined.length <= 180) return combined;
+  return confirmation.slice(0, 180);
+}
+
+export function welcomeCustomPopup(): string {
+  return `Send a custom length. ${WELCOME_CANCEL_PROMPT}`;
+}
