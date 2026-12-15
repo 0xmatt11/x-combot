@@ -163,13 +163,15 @@ poll:
 
 # X Activity API push for encrypted Chat (chat.received). Off until you opt in.
 # transport: stream (this process opens GET /2/activity/stream), webhook, or both.
-# When enabled, the Chat poller uses poll_interval_ms as a slow catch-up
+# When enabled, the Chat poller uses poll_interval_ms as a catch-up
 # (start-to-start; the next tick does not wait out the interval on top of the pass).
+# One minute, so a join the Activity stream misses is welcomed on the next pass.
+# CHAT_POLL_INTERVAL_MS overrides this. 300000 is the previous five-minute cadence.
 activity:
   enabled: false
   transport: stream
   subscribe: true
-  poll_interval_ms: 300000
+  poll_interval_ms: 60000
   webhook_port: 8080
   webhook_path: /webhook
 

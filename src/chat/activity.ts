@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { ModerationEngine } from "../bot/engine.js";
 import type { Env } from "../env.js";
 import { log } from "../log.js";
+import { ACTIVITY_CATCHUP_POLL_INTERVAL_MS } from "../config.js";
 import type { ActivityConfig, ActivityTransport, DefaultsConfig } from "../types.js";
 import type { ChatService } from "./service.js";
 import { canonicalChatGroupId } from "./ids.js";
@@ -22,12 +23,28 @@ export interface ActivitySettings {
   webhookPublicUrl?: string;
 }
 
+/**
+ * Interval for `GET /2/chat/conversations/:id/events`.
+ * `overrideMs` is `CHAT_POLL_INTERVAL_MS` and wins either way.
+ * With Activity on, this is the YAML catch-up. With Activity off, it is
+ * `poll.interval_ms`. The caller turns idle stretch off while Activity is on.
+ */
+export function resolveChatPollIntervalMs(input: {
+  activityOn: boolean;
+  overrideMs?: number;
+  activityPollIntervalMs: number;
+  classicIntervalMs: number;
+}): number {
+  if (input.overrideMs !== undefined) return input.overrideMs;
+  return input.activityOn ? input.activityPollIntervalMs : input.classicIntervalMs;
+}
+
 export function resolveActivitySettings(env: Env, defaults: DefaultsConfig): ActivitySettings {
   const yaml: ActivityConfig = defaults.activity ?? {
     enabled: false,
     transport: "stream",
     subscribe: true,
-    poll_interval_ms: 300_000,
+    poll_interval_ms: ACTIVITY_CATCHUP_POLL_INTERVAL_MS,
     webhook_port: 8080,
     webhook_path: "/webhook",
   };

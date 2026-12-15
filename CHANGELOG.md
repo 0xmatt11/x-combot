@@ -13,7 +13,11 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 
 ### Public
 
+- A join the live stream misses is welcomed within about a minute. The backup check was five minutes.
+
 ### Internal
+
+- The Activity catch-up is `activity.poll_interval_ms` (60000). `CHAT_POLL_INTERVAL_MS` still overrides it. Eight or fewer groups, and an allowlist, are read every pass. Larger sets still rotate 8 reads per tick. One group read every minute is 15 events reads per 15 minutes, under the launch-day cap of 30, and about 1440 per day, over the launch-day cap of 1000. Two or more groups on every tick meet or pass the 15-minute cap. A 429 or 402 still waits out the existing backoff. `CHAT_POLL_INTERVAL_MS=300000` restores the five-minute cadence.
 
 ## v1.1.3 - 2026-12-10
 

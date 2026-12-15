@@ -37,7 +37,7 @@ import {
   fetchGeneratedVideo,
 } from "./bot/video.js";
 import { createVoiceClient, DEFAULT_VOICE_LANGUAGE } from "./bot/voice.js";
-import { ChatActivityIntake, resolveActivitySettings } from "./chat/activity.js";
+import { ChatActivityIntake, resolveActivitySettings, resolveChatPollIntervalMs } from "./chat/activity.js";
 import { startActivityStream, type ActivityStreamHandle } from "./chat/activity-stream.js";
 import {
   loadHangWatchdogConfig,
@@ -535,9 +535,12 @@ async function main(): Promise<void> {
   const streamLiveness: StreamLivenessState = { lastByteAt: Date.now() };
   let activityRuntime: Awaited<ReturnType<typeof startActivityRuntime>>;
   const activityOn = Boolean(activity.enabled && chatService);
-  const chatInterval = activityOn
-    ? (env.chatPollIntervalMs ?? activity.pollIntervalMs)
-    : (env.chatPollIntervalMs ?? intervalMs);
+  const chatInterval = resolveChatPollIntervalMs({
+    activityOn,
+    overrideMs: env.chatPollIntervalMs,
+    activityPollIntervalMs: activity.pollIntervalMs,
+    classicIntervalMs: intervalMs,
+  });
   const idleMaxMs = activityOn
     ? chatInterval
     : (env.chatPollIdleMaxMs ?? defaults.poll.chat_idle_max_ms ?? chatInterval);

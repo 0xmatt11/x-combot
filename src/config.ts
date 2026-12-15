@@ -234,11 +234,18 @@ export function normalizeTruncate(value: string | undefined): TruncateStrategy {
   return value === "newest" ? "newest" : "oldest";
 }
 
+/**
+ * Activity catch-up. The stream is still the live path. This is how soon a
+ * join that never arrived on the stream is read from the events list.
+ * One minute. `CHAT_POLL_INTERVAL_MS` overrides it.
+ */
+export const ACTIVITY_CATCHUP_POLL_INTERVAL_MS = 60_000;
+
 export const DEFAULT_ACTIVITY_CONFIG: ActivityConfig = {
   enabled: false,
   transport: "stream",
   subscribe: true,
-  poll_interval_ms: 300_000,
+  poll_interval_ms: ACTIVITY_CATCHUP_POLL_INTERVAL_MS,
   webhook_port: 8080,
   webhook_path: "/webhook",
 };
