@@ -53,6 +53,7 @@ import {
   confirmWelcomeCatchup,
   describeWelcomeCatchup,
   parseWelcomeCatchupInput,
+  resolveWelcomeCatchup,
   savedWelcomeCatchupMs,
   WELCOME_CATCHUP_SETTING_KEY,
   type WelcomeCatchupEffect,
@@ -88,7 +89,7 @@ export interface ControlContext {
   onBackupFailed(): void;
   /**
    * Welcome catch-up interval. Absent only in tests that never open that screen.
-   * `apply` persists nothing; it updates the running poller when the menu value is in use.
+   * `apply` persists nothing. It updates the running poller when Activity is on.
    */
   welcomeCatchup?: {
     yamlMs: number;
@@ -393,12 +394,25 @@ export function createControlHooks(ctx: ControlContext): ControlHooks {
       const trimmed = input.trim();
       if (trimmed.toLowerCase() === "default") {
         deleteControlSetting(db, WELCOME_CATCHUP_SETTING_KEY);
-        return confirmWelcomeCatchup("clear", catchup.yamlMs, catchup.apply(catchup.yamlMs), catchup.yamlMs);
+        const next = resolveWelcomeCatchup({ envMs: catchup.envMs, yamlMs: catchup.yamlMs });
+        return confirmWelcomeCatchup(
+          "clear",
+          next.appliedMs,
+          catchup.apply(next.appliedMs),
+          catchup.yamlMs,
+          catchup.envMs,
+        );
       }
       const parsed = parseWelcomeCatchupInput(trimmed);
       if (!parsed.ok) return parsed.message;
       putControlSetting(db, WELCOME_CATCHUP_SETTING_KEY, String(parsed.ms));
-      return confirmWelcomeCatchup("set", parsed.ms, catchup.apply(parsed.ms), catchup.yamlMs);
+      return confirmWelcomeCatchup(
+        "set",
+        parsed.ms,
+        catchup.apply(parsed.ms),
+        catchup.yamlMs,
+        catchup.envMs,
+      );
     },
     updates() {
       const updater = readUpdater(ctx.config.root, ctx.env);

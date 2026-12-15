@@ -11,6 +11,10 @@ WorkingDirectory=@INSTALL_ROOT@
 Environment=XCOMBOT_UPDATE_ROOT=@INSTALL_ROOT@
 Environment=XCOMBOT_UPDATE_STATE_DIR=@STATE_DIR@
 Environment="XCOMBOT_UPDATE_SYSTEMCTL=/usr/bin/sudo -n /usr/local/sbin/xcombot-service-ctl"
+# HOME is the install directory so this account has a writable home.
+# Vitest writes its API token under $HOME/.local/share when XDG_DATA_HOME is unset.
+# The test command and the updater point the XDG data, state, cache, and config
+# directories at the temp directory, so that file is not created in the checkout.
 Environment=HOME=@INSTALL_ROOT@
 ExecStart=@NODE_BIN@ @TSX@ @INSTALL_ROOT@/scripts/xcombot-update.ts tick
 TimeoutStartSec=30min

@@ -20,7 +20,7 @@ export const WELCOME_CATCHUP_MIN_MS = 30_000;
 export const WELCOME_CATCHUP_MAX_MS = 15 * 60_000;
 
 export type WelcomeCatchupSource = "env" | "menu" | "yaml";
-export type WelcomeCatchupEffect = "live" | "env" | "inactive";
+export type WelcomeCatchupEffect = "live" | "inactive";
 
 export interface WelcomeCatchupResolved {
   appliedMs: number;
@@ -57,7 +57,8 @@ export function welcomeCatchupInRange(ms: number): boolean {
 
 /**
  * A usable `CHAT_POLL_INTERVAL_MS`. Non-numeric and non-positive values are
- * ignored. A value outside the menu range still wins: the env var is not clamped.
+ * ignored. A value outside the menu range is still used when no menu value is
+ * saved: the env var is not clamped.
  */
 export function envWelcomeCatchupMs(raw: number | undefined): number | undefined {
   if (raw === undefined || !Number.isFinite(raw) || raw < 1) return undefined;
@@ -90,7 +91,8 @@ export function parseWelcomeCatchupInput(
 
 /**
  * Activity catch-up interval.
- * `CHAT_POLL_INTERVAL_MS` wins, then the menu, then `activity.poll_interval_ms`.
+ * A saved menu value wins, then `CHAT_POLL_INTERVAL_MS`, then `activity.poll_interval_ms`.
+ * With no saved menu value, the env var and the YAML default keep their previous order.
  */
 export function resolveWelcomeCatchup(input: {
   envMs?: number;
@@ -103,19 +105,26 @@ export function resolveWelcomeCatchup(input: {
       : DEFAULT_ACTIVITY_CONFIG.poll_interval_ms;
   const envMs = envWelcomeCatchupMs(input.envMs);
   const savedMs = input.savedMs !== undefined && welcomeCatchupInRange(input.savedMs) ? input.savedMs : undefined;
-  if (envMs !== undefined) {
-    return { appliedMs: envMs, source: "env", ...(savedMs !== undefined ? { savedMs } : {}), envMs, yamlMs };
-  }
   if (savedMs !== undefined) {
-    return { appliedMs: savedMs, source: "menu", savedMs, yamlMs };
+    return {
+      appliedMs: savedMs,
+      source: "menu",
+      savedMs,
+      ...(envMs !== undefined ? { envMs } : {}),
+      yamlMs,
+    };
+  }
+  if (envMs !== undefined) {
+    return { appliedMs: envMs, source: "env", envMs, yamlMs };
   }
   return { appliedMs: yamlMs, source: "yaml", yamlMs };
 }
 
 /**
  * Interval passed to the chat poller.
- * With Activity on, this is the welcome catch-up. With Activity off, the menu
- * value is not the running poll: the regular interval (or the env var) is.
+ * With Activity on, this is the welcome catch-up (menu, then env, then YAML).
+ * With Activity off, the menu value is not the running poll: the env var, or
+ * the regular interval, is.
  */
 export function selectChatPollInterval(input: {
   activityOn: boolean;
@@ -134,23 +143,24 @@ export function selectChatPollInterval(input: {
 }
 
 export function welcomeCatchupEffect(input: {
-  envMs?: number;
   activityOn: boolean;
   pollerReady: boolean;
 }): WelcomeCatchupEffect {
-  if (envWelcomeCatchupMs(input.envMs) !== undefined) return "env";
   if (!input.activityOn || !input.pollerReady) return "inactive";
   return "live";
 }
 
-/** Apply `ms` to the running poller only when the menu value is the one in use. */
+/**
+ * Apply `ms` to the running poller when Activity is on.
+ * The caller passes the interval that should run: the menu value, or the
+ * env/YAML fallback after the menu value is cleared.
+ */
 export function commitWelcomeCatchup(
   poller: { setIntervalMs(ms: number, lockIdle?: boolean): void } | undefined,
   ms: number,
-  input: { envMs?: number; activityOn: boolean },
+  input: { activityOn: boolean },
 ): WelcomeCatchupEffect {
   const effect = welcomeCatchupEffect({
-    envMs: input.envMs,
     activityOn: input.activityOn,
     pollerReady: poller !== undefined,
   });
@@ -169,33 +179,45 @@ export function describeWelcomeCatchup(input: {
     "Welcome check",
     "If the live Activity stream misses a join, this is how long the bot waits before the catch-up poll reads it and sends the welcome.",
   ];
-  if (resolved.source === "env") {
+  if (!input.activityOn) {
+    if (resolved.source === "menu") {
+      lines.push(`Saved interval: ${formatWelcomeDuration(resolved.appliedMs)} (saved in this menu).`);
+    } else if (resolved.source === "env") {
+      lines.push(
+        `Interval when Activity is on: ${formatWelcomeDuration(resolved.appliedMs)} from CHAT_POLL_INTERVAL_MS.`,
+      );
+    } else {
+      lines.push(`Saved interval: ${formatWelcomeDuration(resolved.yamlMs)} (the YAML default).`);
+    }
     lines.push(
-      `Running every ${formatWelcomeDuration(resolved.appliedMs)} from CHAT_POLL_INTERVAL_MS.`,
-      "That variable wins over this menu and over activity.poll_interval_ms.",
-      "A value you save here is kept. It applies after that variable is removed and the bot restarts.",
-    );
-  } else if (!input.activityOn) {
-    const shown = resolved.savedMs ?? resolved.yamlMs;
-    const from = resolved.savedMs !== undefined ? "saved in this menu" : "the YAML default";
-    lines.push(
-      `Saved interval: ${formatWelcomeDuration(shown)} (${from}).`,
       "Activity is off, so this backup check is not the poll that is running. Joins are read on the regular chat poll.",
-      "After Activity is turned on, restart once. This saved interval is then used on the next check, unless CHAT_POLL_INTERVAL_MS is set.",
+      "After Activity is turned on, restart once. The interval above is then used on the next check.",
     );
+    if (resolved.envMs !== undefined && resolved.source === "menu") {
+      lines.push(
+        `CHAT_POLL_INTERVAL_MS is ${formatWelcomeDuration(resolved.envMs)}. It is not used while a menu value is saved.`,
+      );
+    }
   } else if (resolved.source === "menu") {
     lines.push(
       `Running every ${formatWelcomeDuration(resolved.appliedMs)}, set from this menu.`,
       "A new value is used on the next check. A rate-limit wait already in progress is left alone. A restart is not required.",
+    );
+    if (resolved.envMs !== undefined) {
+      lines.push(
+        `CHAT_POLL_INTERVAL_MS is ${formatWelcomeDuration(resolved.envMs)}. It is not the interval that runs while a menu value is saved. Use default returns to it.`,
+      );
+    }
+  } else if (resolved.source === "env") {
+    lines.push(
+      `Running every ${formatWelcomeDuration(resolved.appliedMs)} from CHAT_POLL_INTERVAL_MS.`,
+      "No menu value is saved, so that variable is the interval. A value you save here is used on the next check. Use default returns to this variable.",
     );
   } else {
     lines.push(
       `Running every ${formatWelcomeDuration(resolved.appliedMs)}, the YAML default (activity.poll_interval_ms).`,
       "A new value is used on the next check. A rate-limit wait already in progress is left alone. A restart is not required.",
     );
-  }
-  if (resolved.savedMs !== undefined && resolved.source !== "menu") {
-    lines.push(`Saved menu value: ${formatWelcomeDuration(resolved.savedMs)}.`);
   }
   lines.push(
     `YAML default: ${formatWelcomeDuration(resolved.yamlMs)}.`,
@@ -210,19 +232,26 @@ export function confirmWelcomeCatchup(
   ms: number,
   effect: WelcomeCatchupEffect,
   yamlMs: number,
+  envMs?: number,
 ): string {
   const label = formatWelcomeDuration(ms);
   const yamlLabel = formatWelcomeDuration(yamlMs);
+  const envApplied = envWelcomeCatchupMs(envMs);
   if (action === "clear") {
-    if (effect === "live") return `Back to the YAML default (${yamlLabel}). The next check uses it.`;
-    if (effect === "env") {
-      return "Cleared the saved interval. CHAT_POLL_INTERVAL_MS is still set, so the poller keeps using that until the variable is removed and the bot restarts.";
+    if (effect === "live") {
+      if (envApplied !== undefined) {
+        return `Cleared the saved interval. The next check uses CHAT_POLL_INTERVAL_MS (every ${formatWelcomeDuration(envApplied)}).`;
+      }
+      return `Back to the YAML default (${yamlLabel}). The next check uses it.`;
+    }
+    if (envApplied !== undefined) {
+      return `Cleared the saved interval. CHAT_POLL_INTERVAL_MS (every ${formatWelcomeDuration(envApplied)}) is used when Activity is on, after a restart.`;
     }
     return `Cleared the saved interval. The YAML default is ${yamlLabel}. It is used when Activity is on, after a restart.`;
   }
-  if (effect === "live") return `Catch-up is ${label}. The next check uses it.`;
-  if (effect === "env") {
-    return `Saved ${label}. CHAT_POLL_INTERVAL_MS is still set, so the poller keeps using that until the variable is removed and the bot restarts.`;
+  if (effect === "live") {
+    const running = `Catch-up is ${label}. The next check uses it.`;
+    return envApplied !== undefined ? `${running} CHAT_POLL_INTERVAL_MS is not running.` : running;
   }
   return `Saved ${label}. Activity is off, so this starts after Activity is turned on and the bot restarts.`;
 }
@@ -246,7 +275,8 @@ const PRESET_LABELS = new Set<string>(WELCOME_PRESET_LABELS);
 /**
  * Which welcome button matches the saved menu value described on the screen.
  * Undefined when `description` is not the welcome screen.
- * The mark follows the saved choice, including when `CHAT_POLL_INTERVAL_MS` is what is running.
+ * The mark follows the saved choice. With no saved choice, Use default is marked,
+ * including when `CHAT_POLL_INTERVAL_MS` is the interval.
  */
 export function welcomeMenuSelection(description: string): WelcomeMenuSelection | undefined {
   const saved =
