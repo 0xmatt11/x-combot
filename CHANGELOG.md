@@ -15,6 +15,8 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 
 ### Internal
 
+- Typecheck is clean again after the dependency update, so automatic updates can apply a newer commit.
+
 ## v1.1.3 - 2026-12-10
 
 ### Public
