@@ -210,7 +210,7 @@ describe("telegram control menu", () => {
         activityOn: true,
         apply(ms) {
           applied.push(ms);
-          return welcomeCatchupEffect({ envMs: 300_000, activityOn: true, pollerReady: true });
+          return welcomeCatchupEffect({ activityOn: true, pollerReady: true });
         },
       },
     });
@@ -237,13 +237,15 @@ describe("telegram control menu", () => {
           yamlMs: 300_000,
           primaryMs: 12_000,
         }),
-      ).toBe(300_000);
+      ).toBe(120_000);
       expect(acks).toEqual([first.answer]);
-      expect(first.answer).toMatch(/Saved 2 minutes/);
-      expect(first.answer).toMatch(/CHAT_POLL_INTERVAL_MS is still set/);
+      expect(first.answer).toMatch(/Catch-up is 2 minutes/);
+      expect(first.answer).toMatch(/The next check uses it/);
+      expect(first.answer).toMatch(/CHAT_POLL_INTERVAL_MS is not running/);
       expect(first.answer).toMatch(/Tap Back to leave this screen/);
-      expect(first.text).toMatch(/Saved 2 minutes/);
-      expect(first.text).toMatch(/CHAT_POLL_INTERVAL_MS is still set/);
+      expect(first.text).toMatch(/Catch-up is 2 minutes/);
+      expect(first.text).toMatch(/set from this menu/);
+      expect(first.text).toMatch(/not the interval that runs/);
       expect(first.text).toMatch(/Tap Back to leave this screen/);
       expect(first.text?.endsWith("Tap Back to leave this screen.")).toBe(true);
       expect(button(first, "✓ 2 minutes")).toBe(two);
@@ -271,8 +273,9 @@ describe("telegram control menu", () => {
       expect(custom.text).toMatch(/Tap Cancel to go back/);
 
       const typed = await panel.handle({ kind: "message", userId: "5", chatId: "5", text: "90 seconds" });
-      expect(typed.text).toMatch(/Saved 90 seconds/);
-      expect(typed.text).toMatch(/CHAT_POLL_INTERVAL_MS is still set/);
+      expect(typed.text).toMatch(/Catch-up is 90 seconds/);
+      expect(typed.text).toMatch(/The next check uses it/);
+      expect(typed.text).toMatch(/CHAT_POLL_INTERVAL_MS is not running/);
       expect(typed.text).toMatch(/Tap Back to leave this screen/);
       expect(button(typed, "✓ Custom")).toMatch(/^w~b\.welcome~k\.welcome~u\.5$/);
       expect(controlSetting(store.db, WELCOME_CATCHUP_SETTING_KEY)).toBe("90000");
@@ -283,7 +286,7 @@ describe("telegram control menu", () => {
       });
       expect(clearedAcks).toEqual([cleared.answer]);
       expect(cleared.answer).toMatch(/Cleared the saved interval/);
-      expect(cleared.answer).toMatch(/CHAT_POLL_INTERVAL_MS is still set/);
+      expect(cleared.answer).toMatch(/The next check uses CHAT_POLL_INTERVAL_MS \(every 5 minutes\)/);
       expect(cleared.answer).toMatch(/Tap Back to leave this screen/);
       expect(cleared.text).toMatch(/Tap Back to leave this screen/);
       expect(button(cleared, "✓ Use default")).toBeTruthy();
@@ -384,22 +387,30 @@ describe("welcome check persistence", () => {
     expect(reopened.welcome()).toMatch(/set from this menu/);
     expect(reopened.welcome()).toMatch(/1 minute/);
 
+    const appliedOver: number[] = [];
     const overridden = createControlHooks({
       ...context(again, []),
       welcomeCatchup: {
         yamlMs: 300_000,
         envMs: 45_000,
         activityOn: true,
-        apply() {
-          return welcomeCatchupEffect({ envMs: 45_000, activityOn: true, pollerReady: true });
+        apply(ms) {
+          appliedOver.push(ms);
+          return welcomeCatchupEffect({ activityOn: true, pollerReady: true });
         },
       },
     });
-    expect(overridden.welcome()).toMatch(/CHAT_POLL_INTERVAL_MS/);
+    expect(overridden.welcome()).toMatch(/1 minute/);
+    expect(overridden.welcome()).toMatch(/set from this menu/);
     expect(overridden.welcome()).toMatch(/45 seconds/);
-    expect(overridden.setWelcome("2 minutes")).toMatch(/removed and the bot restarts/);
+    expect(overridden.welcome()).not.toMatch(/wins over this menu/);
+    const savedOverEnv = overridden.setWelcome("2 minutes");
+    expect(savedOverEnv).toMatch(/Catch-up is 2 minutes/);
+    expect(savedOverEnv).toMatch(/The next check uses it/);
+    expect(savedOverEnv).not.toMatch(/removed and the bot restarts/);
+    expect(appliedOver).toEqual([120_000]);
     expect(controlSetting(again.db, WELCOME_CATCHUP_SETTING_KEY)).toBe("120000");
-    expect(welcomeCatchupEffect({ envMs: 45_000, activityOn: true, pollerReady: true })).toBe("env");
+    expect(welcomeCatchupEffect({ activityOn: true, pollerReady: true })).toBe("live");
 
     const inactive = createControlHooks({
       ...context(again, []),
@@ -544,7 +555,7 @@ describe("welcome check persistence", () => {
           activityOn: true,
           apply(ms) {
             applied.push(ms);
-            return welcomeCatchupEffect({ envMs: 300_000, activityOn: true, pollerReady: true });
+            return welcomeCatchupEffect({ activityOn: true, pollerReady: true });
           },
         },
       },
@@ -558,15 +569,16 @@ describe("welcome check persistence", () => {
       queue.push(callbackUpdate(2, "open-welcome", "n~s.welcome~u.42"));
       await waitFor(() => edits.some((edit) => edit.text.includes("Welcome check")));
       queue.push(callbackUpdate(3, "set-two", "d~a.welcome~s.welcome~v.2m~u.42"));
-      await waitFor(() => answers.some((answer) => answer.text?.includes("Saved 2 minutes")));
+      await waitFor(() => answers.some((answer) => answer.text?.includes("Catch-up is 2 minutes")));
       queue.push(callbackUpdate(4, "set-two-again", "d~a.welcome~s.welcome~v.2m~u.42"));
       await waitFor(() => edits.filter((edit) => edit.text.includes("Tap Back to leave this screen.")).length >= 2);
       await new Promise((resolve) => setTimeout(resolve, 40));
 
       const first = answers.find((answer) => answer.id === "set-two");
       const second = answers.find((answer) => answer.id === "set-two-again");
-      expect(first?.text).toMatch(/Saved 2 minutes/);
-      expect(first?.text).toMatch(/CHAT_POLL_INTERVAL_MS is still set/);
+      expect(first?.text).toMatch(/Catch-up is 2 minutes/);
+      expect(first?.text).toMatch(/The next check uses it/);
+      expect(first?.text).toMatch(/CHAT_POLL_INTERVAL_MS is not running/);
       expect(first?.text).toMatch(/Tap Back to leave this screen/);
       expect(second?.text).toBe(first?.text);
       const confirmed = edits.filter((edit) => edit.text.includes("Tap Back to leave this screen."));

@@ -34,7 +34,7 @@ const HELP = [
   "Restart uses the updater's service helper when that helper is installed. Otherwise it exits so the supervisor starts the bot again. It does not reboot the host.",
   "Logs show the newest lines. Dashboard and Log switch the attached monitor within a few seconds.",
   "Quiet hours keep only critical alerts. Mute silences every alert until it ends.",
-  "Welcome check is how often a missed join is read after the live stream misses it. A new time is used on the next check. CHAT_POLL_INTERVAL_MS still wins over the menu.",
+  "Welcome check is how often a missed join is read after the live stream misses it. A time saved here is the interval that runs. A new time is used on the next check. With no saved time, CHAT_POLL_INTERVAL_MS is used, then the YAML default.",
 ].join("\n\n");
 
 interface Wait {

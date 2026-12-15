@@ -48,7 +48,7 @@ describe("welcome catch-up bounds and precedence", () => {
     expect(formatWelcomeDuration(90_000)).toBe("90 seconds");
   });
 
-  it("uses the env var, then the menu, then the YAML default", () => {
+  it("uses the menu, then the env var, then the YAML default", () => {
     expect(
       resolveWelcomeCatchup({ envMs: undefined, savedMs: undefined, yamlMs: 300_000 }),
     ).toMatchObject({ appliedMs: 300_000, source: "yaml" });
@@ -57,7 +57,15 @@ describe("welcome catch-up bounds and precedence", () => {
     ).toMatchObject({ appliedMs: 60_000, source: "menu", savedMs: 60_000 });
     expect(
       resolveWelcomeCatchup({ envMs: 45_000, savedMs: 60_000, yamlMs: 300_000 }),
-    ).toMatchObject({ appliedMs: 45_000, source: "env", savedMs: 60_000 });
+    ).toMatchObject({ appliedMs: 60_000, source: "menu", savedMs: 60_000, envMs: 45_000 });
+    expect(
+      resolveWelcomeCatchup({ envMs: 300_000, savedMs: 120_000, yamlMs: 300_000 }),
+    ).toMatchObject({ appliedMs: 120_000, source: "menu", savedMs: 120_000 });
+    expect(resolveWelcomeCatchup({ envMs: 45_000, yamlMs: 300_000 })).toMatchObject({
+      appliedMs: 45_000,
+      source: "env",
+    });
+    expect(resolveWelcomeCatchup({ envMs: 500, yamlMs: 300_000 }).appliedMs).toBe(500);
     expect(resolveWelcomeCatchup({ envMs: Number.NaN, savedMs: 60_000, yamlMs: 300_000 }).source).toBe(
       "menu",
     );
@@ -83,6 +91,32 @@ describe("welcome catch-up bounds and precedence", () => {
         yamlMs: 300_000,
         primaryMs: 12_000,
       }),
+    ).toBe(60_000);
+    expect(
+      selectChatPollInterval({
+        activityOn: true,
+        envMs: 300_000,
+        savedMs: 120_000,
+        yamlMs: 300_000,
+        primaryMs: 12_000,
+      }),
+    ).toBe(120_000);
+    expect(
+      selectChatPollInterval({
+        activityOn: true,
+        envMs: 300_000,
+        yamlMs: 300_000,
+        primaryMs: 12_000,
+      }),
+    ).toBe(300_000);
+    expect(
+      selectChatPollInterval({
+        activityOn: false,
+        envMs: 45_000,
+        savedMs: 60_000,
+        yamlMs: 300_000,
+        primaryMs: 12_000,
+      }),
     ).toBe(45_000);
     expect(
       selectChatPollInterval({
@@ -101,20 +135,51 @@ describe("welcome catch-up bounds and precedence", () => {
     expect(menu).toMatch(/Running every 1 minute, set from this menu/);
     expect(menu).toMatch(/restart is not required/i);
     expect(menu).toMatch(/rate-limit wait already in progress/);
-    const env = describeWelcomeCatchup({
+    const both = describeWelcomeCatchup({
       yamlMs: 300_000,
       envMs: 45_000,
       savedMs: 60_000,
       activityOn: true,
     });
-    expect(env).toMatch(/CHAT_POLL_INTERVAL_MS/);
-    expect(env).toMatch(/45 seconds/);
-    expect(env).toMatch(/restarts/);
+    expect(both).toMatch(/Running every 1 minute, set from this menu/);
+    expect(both).toMatch(/CHAT_POLL_INTERVAL_MS is 45 seconds/);
+    expect(both).toMatch(/not the interval that runs/);
+    expect(both).not.toMatch(/wins over this menu/);
+    const envOnly = describeWelcomeCatchup({
+      yamlMs: 300_000,
+      envMs: 45_000,
+      activityOn: true,
+    });
+    expect(envOnly).toMatch(/Running every 45 seconds from CHAT_POLL_INTERVAL_MS/);
+    expect(envOnly).toMatch(/No menu value is saved/);
     const off = describeWelcomeCatchup({ yamlMs: 300_000, activityOn: false });
     expect(off).toMatch(/Activity is off/);
-    expect(welcomeCatchupEffect({ envMs: 45_000, activityOn: true, pollerReady: true })).toBe("env");
     expect(welcomeCatchupEffect({ activityOn: true, pollerReady: true })).toBe("live");
     expect(welcomeCatchupEffect({ activityOn: false, pollerReady: true })).toBe("inactive");
+    const applied: number[] = [];
+    expect(
+      commitWelcomeCatchup(
+        {
+          setIntervalMs(ms) {
+            applied.push(ms);
+          },
+        },
+        120_000,
+        { activityOn: true },
+      ),
+    ).toBe("live");
+    expect(
+      commitWelcomeCatchup(
+        {
+          setIntervalMs(ms) {
+            applied.push(ms);
+          },
+        },
+        120_000,
+        { activityOn: false },
+      ),
+    ).toBe("inactive");
+    expect(applied).toEqual([120_000]);
   });
 
   it("marks the saved choice and keeps the confirmation short enough for a tap popup", () => {
@@ -139,7 +204,7 @@ describe("welcome catch-up bounds and precedence", () => {
     ).toBe("2 minutes");
     expect(welcomeMenuSelection(describeWelcomeCatchup({ yamlMs: 300_000, activityOn: false }))).toBe("default");
 
-    for (const effect of ["live", "env", "inactive"] as const) {
+    for (const effect of ["live", "inactive"] as const) {
       for (const action of ["set", "clear"] as const) {
         const confirmation = confirmWelcomeCatchup(action, 120_000, effect, 300_000);
         const popup = welcomeChoicePopup(confirmation);
@@ -147,10 +212,15 @@ describe("welcome catch-up bounds and precedence", () => {
         expect(popup.startsWith(confirmation)).toBe(true);
       }
     }
-    const overridden = welcomeChoicePopup(confirmWelcomeCatchup("set", 120_000, "env", 300_000));
-    expect(overridden).toMatch(/Saved 2 minutes/);
-    expect(overridden).toMatch(/CHAT_POLL_INTERVAL_MS is still set/);
+    const overridden = welcomeChoicePopup(confirmWelcomeCatchup("set", 120_000, "live", 300_000, 300_000));
+    expect(overridden).toMatch(/Catch-up is 2 minutes/);
+    expect(overridden).toMatch(/The next check uses it/);
+    expect(overridden).toMatch(/CHAT_POLL_INTERVAL_MS is not running/);
+    expect(overridden).not.toMatch(/still set/);
     expect(overridden).toContain(WELCOME_BACK_PROMPT);
+    const cleared = confirmWelcomeCatchup("clear", 300_000, "live", 300_000, 300_000);
+    expect(cleared).toMatch(/The next check uses CHAT_POLL_INTERVAL_MS \(every 5 minutes\)/);
+    expect(welcomeChoicePopup(cleared).length).toBeLessThanOrEqual(180);
     expect(welcomeCustomPopup()).toMatch(/Tap Cancel to go back/);
   });
 
@@ -233,12 +303,12 @@ describe("welcome catch-up poller", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(pulls).toBe(3);
 
-    expect(commitWelcomeCatchup(poller, 30_000, { envMs: 45_000, activityOn: true })).toBe("env");
-    now += 30_000;
-    await vi.advanceTimersByTimeAsync(30_000);
+    expect(commitWelcomeCatchup(poller, 30_000, { activityOn: true })).toBe("live");
+    now += 29_999;
+    await vi.advanceTimersByTimeAsync(29_999);
     expect(pulls).toBe(3);
-    now += 90_000;
-    await vi.advanceTimersByTimeAsync(90_000);
+    now += 1;
+    await vi.advanceTimersByTimeAsync(1);
     expect(pulls).toBe(4);
   });
 

@@ -13,13 +13,14 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 
 ### Public
 
-- The owner's private menu shows how often a missed join is checked, and the owner can change it. The new time is used on the next check.
+- The owner's private menu shows how often a missed join is checked, and the owner can change it. A time saved there is the interval the bot uses. The new time is used on the next check.
 - Tapping a welcome-check time confirms that choice, marks it, and points back. Tapping the same time again confirms it again.
 
 ### Internal
 
-- That interval is stored in the bot database. A restart and an automatic update keep it. `CHAT_POLL_INTERVAL_MS` still wins over the menu and over `activity.poll_interval_ms`. The menu accepts 30 seconds through 15 minutes.
-- That confirmation says when `CHAT_POLL_INTERVAL_MS` is still the interval in use. The poll interval itself is unchanged.
+- That interval is stored in the bot database. A restart and an automatic update keep it. A value saved from the menu is the interval that runs, including when `CHAT_POLL_INTERVAL_MS` is set. With no saved value, that variable still wins over `activity.poll_interval_ms`. The menu accepts 30 seconds through 15 minutes. The screen and the confirmation say which interval will run.
+- Tapping a welcome-check time confirms that choice again when the screen text is unchanged.
+- Updater test runs keep Vitest's API token outside the checkout. The updater unit sets HOME to the install directory, and Vitest writes `$HOME/.local/share/vitest/.vitest-secret-token` when `XDG_DATA_HOME` is unset. `.local/` is gitignored, so a leftover directory is not a local edit once this commit is checked out. The updater already running decides dirtiness from the gitignore in the tree now, so a checkout that already contains `.local` has to have that directory moved once before this commit can apply.
 
 ## v1.1.3 - 2026-12-10
 

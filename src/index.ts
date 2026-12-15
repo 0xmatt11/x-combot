@@ -829,10 +829,7 @@ async function main(): Promise<void> {
         envMs: env.chatPollIntervalMs,
         activityOn,
         apply(ms) {
-          const effect = commitWelcomeCatchup(chatPoller, ms, {
-            envMs: env.chatPollIntervalMs,
-            activityOn,
-          });
+          const effect = commitWelcomeCatchup(chatPoller, ms, { activityOn });
           if (effect === "live") log.info(`Welcome catch-up interval is now ${Math.floor(ms)}ms.`);
           return effect;
         },

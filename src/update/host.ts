@@ -3,9 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { withUpdaterToolDirs } from "../../scripts/xdg-tool-dirs.mjs";
 import type { UpdateConfig } from "./config.js";
-import { ignoreKeys, isProtectedRel, localEditPaths, porcelainEntries } from "./decide.js";
 import type { UpdateHost } from "./cycle.js";
+import { ignoreKeys, isProtectedRel, localEditPaths, porcelainEntries } from "./decide.js";
 import { coercePackageVersion } from "./semver.js";
 
 const exec = promisify(execFile);
@@ -414,7 +415,9 @@ export function updaterCommandEnv(): NodeJS.ProcessEnv {
 
 function childEnv(): NodeJS.ProcessEnv {
   const cache = updaterNpmCacheDir();
-  return {
+  // HOME stays whatever the unit set (the install directory). XDG homes are
+  // redirected so Vitest's API token does not land in $HOME/.local.
+  return withUpdaterToolDirs({
     PATH: process.env.PATH ?? "",
     HOME: process.env.HOME ?? "",
     TMPDIR: process.env.TMPDIR ?? "/tmp",
@@ -423,7 +426,7 @@ function childEnv(): NodeJS.ProcessEnv {
     npm_config_update_notifier: "false",
     npm_config_cache: cache,
     NPM_CONFIG_CACHE: cache,
-  };
+  });
 }
 
 async function git(root: string, args: string[]): Promise<string> {

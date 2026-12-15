@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { updaterToolDirs, withUpdaterToolDirs } from "../scripts/xdg-tool-dirs.mjs";
 import {
   checkFailureDetail,
   formatCheckStep,
@@ -24,6 +25,15 @@ function temp(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   dirs.push(dir);
   return dir;
+}
+
+/** Vitest 5: `$XDG_DATA_HOME/vitest`, or `$HOME/.local/share/vitest` when that variable is unset. */
+function vitestTokenPath(env: NodeJS.ProcessEnv): string {
+  const data =
+    env.XDG_DATA_HOME && env.XDG_DATA_HOME.length > 0
+      ? env.XDG_DATA_HOME
+      : path.join(env.HOME && env.HOME.length > 0 ? env.HOME : os.homedir(), ".local", "share");
+  return path.join(data, "vitest", ".vitest-secret-token");
 }
 
 function sha(n: number): string {
@@ -96,7 +106,48 @@ describe("update local edits", () => {
     const env = updaterCommandEnv();
     expect(env.npm_config_cache).toBe(cache);
     expect(env.NPM_CONFIG_CACHE).toBe(cache);
-    expect(fs.readFileSync(path.join(ROOT, ".gitignore"), "utf8")).toMatch(/^\.npm\/$/m);
+    expect(env.XDG_DATA_HOME).toBe(updaterToolDirs().data);
+    expect(env.XDG_STATE_HOME).toBe(updaterToolDirs().state);
+    expect(env.XDG_CACHE_HOME).toBe(updaterToolDirs().cache);
+    expect(env.XDG_CONFIG_HOME).toBe(updaterToolDirs().config);
+    const gitignore = fs.readFileSync(path.join(ROOT, ".gitignore"), "utf8");
+    expect(gitignore).toMatch(/^\.npm\/$/m);
+    expect(gitignore).toMatch(/^\.local\/$/m);
+    const unit = fs.readFileSync("deploy/systemd/x-combot-update.service.in", "utf8");
+    expect(unit).toMatch(/^Environment=HOME=@INSTALL_ROOT@$/m);
+  });
+
+  it("keeps the vitest token out of a checkout used as HOME", () => {
+    const root = temp("xcombot-home-");
+    const bare = vitestTokenPath({ HOME: root });
+    expect(bare).toBe(path.join(root, ".local", "share", "vitest", ".vitest-secret-token"));
+    const env = withUpdaterToolDirs({ HOME: root, XDG_DATA_HOME: path.join(root, ".local", "share") });
+    const token = vitestTokenPath(env);
+    fs.mkdirSync(path.dirname(token), { recursive: true });
+    fs.writeFileSync(token, "token\n", { mode: 0o600 });
+    expect(fs.existsSync(path.join(root, ".local"))).toBe(false);
+    const rel = path.relative(root, token);
+    expect(rel.startsWith("..") || path.isAbsolute(rel)).toBe(true);
+    expect(token.startsWith(os.tmpdir())).toBe(true);
+    fs.rmSync(path.dirname(token), { recursive: true, force: true });
+  });
+
+  it("redirects XDG before the test command starts vitest", () => {
+    const root = temp("xcombot-home-");
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")) as { scripts: { test: string } };
+    expect(pkg.scripts.test).toBe("node scripts/run-vitest.mjs");
+    const out = execFileSync(process.execPath, ["scripts/run-vitest.mjs"], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        HOME: root,
+        XDG_DATA_HOME: path.join(root, ".local", "share"),
+        XCOMBOT_TEST_RUNNER_PROBE: "1",
+      },
+      encoding: "utf8",
+    });
+    expect(out.trim()).toBe(updaterToolDirs().data);
+    expect(fs.existsSync(path.join(root, ".local"))).toBe(false);
   });
 
   it("ignores an untracked npm cache and still reports real edits", async () => {
@@ -122,6 +173,43 @@ describe("update local edits", () => {
     expect(dirty).not.toContain(".npm/cache");
     expect(dirty).not.toContain("settings.json");
     expect(dirty).toHaveLength(2);
+  });
+
+  it("does not treat an untracked vitest token under .local as a local edit", async () => {
+    const root = temp("xcombot-edits-");
+    git(root, ["init", "-q"]);
+    git(root, ["config", "user.email", "dev@example.com"]);
+    git(root, ["config", "user.name", "Dev"]);
+    fs.writeFileSync(path.join(root, ".gitignore"), ".local/\n");
+    fs.writeFileSync(path.join(root, "kept.txt"), "one\n");
+    git(root, ["add", ".gitignore", "kept.txt"]);
+    git(root, ["commit", "-q", "-m", "init"]);
+    fs.mkdirSync(path.join(root, ".local", "share", "vitest"), { recursive: true });
+    fs.writeFileSync(path.join(root, ".local", "share", "vitest", ".vitest-secret-token"), "secret\n");
+    fs.writeFileSync(path.join(root, "stray.ts"), "export {}\n");
+    const dirty = await readLocalEdits(root);
+    expect(dirty).toEqual(["stray.ts"]);
+  });
+
+  it("still reports a tracked change inside .local", async () => {
+    const root = temp("xcombot-edits-");
+    git(root, ["init", "-q"]);
+    git(root, ["config", "user.email", "dev@example.com"]);
+    git(root, ["config", "user.name", "Dev"]);
+    fs.writeFileSync(path.join(root, ".gitignore"), ".local/\n");
+    fs.mkdirSync(path.join(root, ".local", "share"), { recursive: true });
+    fs.writeFileSync(path.join(root, ".local", "share", "tracked"), "a\n");
+    fs.writeFileSync(path.join(root, "kept.txt"), "one\n");
+    git(root, ["add", ".gitignore", "kept.txt"]);
+    git(root, ["add", "-f", ".local/share/tracked"]);
+    git(root, ["commit", "-q", "-m", "init"]);
+    fs.writeFileSync(path.join(root, ".local", "share", "tracked"), "b\n");
+    fs.writeFileSync(path.join(root, ".local", "share", "vitest"), "loose\n");
+    const dirty = await readLocalEdits(root);
+    expect(dirty).toContain(".local/share/tracked");
+    expect(dirty.some((rel) => rel === ".local" || rel.endsWith(".vitest-secret-token") || rel.endsWith("/vitest"))).toBe(
+      false,
+    );
   });
 
   it("still reports a tracked change inside an ignored directory", async () => {

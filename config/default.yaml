@@ -166,7 +166,9 @@ poll:
 # When enabled, the Chat poller uses poll_interval_ms as a slow catch-up
 # (start-to-start; the next tick does not wait out the interval on top of the pass).
 # The owner's private menu can change this while Activity is on.
-# CHAT_POLL_INTERVAL_MS still wins. The menu stores its choice in the database.
+# A saved menu value wins over CHAT_POLL_INTERVAL_MS. With no saved value,
+# that variable still wins over poll_interval_ms. The menu stores its choice
+# in the database.
 activity:
   enabled: false
   transport: stream
