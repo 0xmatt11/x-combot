@@ -199,6 +199,12 @@ export class ChatPoller {
   private lastPollStartedAt: number | undefined;
   /** The armed timer is a wake catch-up, not a normal poll. */
   private timerWake = false;
+  /**
+   * Earliest `clock()` for the next poll after a 429/402.
+   * Set even when that retry is shorter than the configured interval, so a
+   * shorter menu interval cannot start a request before the server's deadline.
+   */
+  private retryNotBeforeAt = 0;
   private intervalMs: number;
   private idleMaxMs: number;
 
@@ -419,6 +425,7 @@ export class ChatPoller {
         const waitMs = queued
           ? 0
           : Math.max(nextChatPollWaitMs(this.clock() - startedAt, delayMs), notBeforeMs);
+        this.retryNotBeforeAt = notBeforeMs > 0 ? this.clock() + notBeforeMs : 0;
         if (reason === "backoff") {
           log.warn(`Next Chat poll in ${waitMs}ms (API backoff)`);
         } else if (reason === "idle") {
@@ -678,7 +685,11 @@ export class ChatPoller {
     }, delayMs);
   }
 
-  /** Move a normal waiting timer. A backoff wait stays where it is. */
+  /**
+   * Move a normal waiting timer. A backoff wait stays where it is.
+   * A 429/402 deadline that was shorter than the old interval is kept, so the
+   * next request does not start before the server's retry time.
+   */
   private rescheduleForInterval(): void {
     if (this.stopped || this.ticking || this.timer === undefined) return;
     if (this.backoffActive()) return;
@@ -686,7 +697,9 @@ export class ChatPoller {
     const wake = this.timerWake;
     const elapsed = Math.max(0, this.clock() - this.lastPollStartedAt);
     const target = Math.max(this.intervalMs, this.idleMs);
-    this.schedule(Math.max(0, target - elapsed), wake);
+    const intervalWait = Math.max(0, target - elapsed);
+    const retryWait = Math.max(0, this.retryNotBeforeAt - this.clock());
+    this.schedule(Math.max(intervalWait, retryWait), wake);
   }
 
   private async pollConversation(
