@@ -67,6 +67,8 @@ export interface ControlHooks {
   toggleImagine(which: "image" | "video"): string;
   quiet(): string;
   setQuiet(start: number, end: number): string;
+  welcome(): string;
+  setWelcome(input: string): string;
   clearQuiet(): string;
   muteAlerts(which: string): string;
   clearAlertMute(): string;

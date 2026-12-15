@@ -63,6 +63,14 @@ import {
   loadChatPollConcurrency,
 } from "./chat/poller.js";
 import {
+  commitWelcomeCatchup,
+  resolveWelcomeCatchup,
+  savedWelcomeCatchupMs,
+  selectChatPollInterval,
+  WELCOME_CATCHUP_SETTING_KEY,
+} from "./chat/welcome-catchup.js";
+import { controlSetting, ensureControlSchema } from "./ops/control/schema.js";
+import {
   loadStreamLivenessConfig,
   startStreamLivenessSupervisor,
   type StreamLivenessState,
@@ -535,9 +543,23 @@ async function main(): Promise<void> {
   const streamLiveness: StreamLivenessState = { lastByteAt: Date.now() };
   let activityRuntime: Awaited<ReturnType<typeof startActivityRuntime>>;
   const activityOn = Boolean(activity.enabled && chatService);
-  const chatInterval = activityOn
-    ? (env.chatPollIntervalMs ?? activity.pollIntervalMs)
-    : (env.chatPollIntervalMs ?? intervalMs);
+  ensureControlSchema(store.db);
+  const welcomeSaved = savedWelcomeCatchupMs(controlSetting(store.db, WELCOME_CATCHUP_SETTING_KEY));
+  const chatInterval = selectChatPollInterval({
+    activityOn,
+    envMs: env.chatPollIntervalMs,
+    savedMs: welcomeSaved,
+    yamlMs: activity.pollIntervalMs,
+    primaryMs: intervalMs,
+  });
+  if (activityOn) {
+    const source = resolveWelcomeCatchup({
+      envMs: env.chatPollIntervalMs,
+      savedMs: welcomeSaved,
+      yamlMs: activity.pollIntervalMs,
+    }).source;
+    log.info(`Welcome catch-up interval is ${chatInterval}ms (${source}).`);
+  }
   const idleMaxMs = activityOn
     ? chatInterval
     : (env.chatPollIdleMaxMs ?? defaults.poll.chat_idle_max_ms ?? chatInterval);
@@ -801,6 +823,19 @@ async function main(): Promise<void> {
       cdpConfigured: Boolean(env.imagineBrowserCdpUrl),
       onBackupFailed: () => {
         void opsAlerts.backupFailed();
+      },
+      welcomeCatchup: {
+        yamlMs: activity.pollIntervalMs,
+        envMs: env.chatPollIntervalMs,
+        activityOn,
+        apply(ms) {
+          const effect = commitWelcomeCatchup(chatPoller, ms, {
+            envMs: env.chatPollIntervalMs,
+            activityOn,
+          });
+          if (effect === "live") log.info(`Welcome catch-up interval is now ${Math.floor(ms)}ms.`);
+          return effect;
+        },
       },
     },
   });

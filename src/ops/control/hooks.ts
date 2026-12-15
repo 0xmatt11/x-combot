@@ -49,6 +49,14 @@ import { formatAudit, type AlertSeverity } from "./policy.js";
 import type { QuietHours } from "./quiet.js";
 import { requestProcessRestart } from "./restart.js";
 import { controlSetting, deleteControlSetting, putControlSetting } from "./schema.js";
+import {
+  confirmWelcomeCatchup,
+  describeWelcomeCatchup,
+  parseWelcomeCatchupInput,
+  savedWelcomeCatchupMs,
+  WELCOME_CATCHUP_SETTING_KEY,
+  type WelcomeCatchupEffect,
+} from "../../chat/welcome-catchup.js";
 import type { StreamSignal } from "./stream-alert.js";
 import { textHash, queueRollbackRequest, queueUpdateRequest, readUpdater, setUpdaterAnnounce, setUpdaterPin, UPDATER_MISSING } from "./updater.js";
 import type { ControlHooks } from "./types.js";
@@ -78,6 +86,16 @@ export interface ControlContext {
   profileConfigured: boolean;
   cdpConfigured: boolean;
   onBackupFailed(): void;
+  /**
+   * Welcome catch-up interval. Absent only in tests that never open that screen.
+   * `apply` persists nothing; it updates the running poller when the menu value is in use.
+   */
+  welcomeCatchup?: {
+    yamlMs: number;
+    envMs?: number;
+    activityOn: boolean;
+    apply(ms: number): WelcomeCatchupEffect;
+  };
   fetchImpl?: typeof fetch;
   unitExists?: (file: string) => boolean;
   fileExists?: (file: string) => boolean;
@@ -366,6 +384,22 @@ export function createControlHooks(ctx: ControlContext): ControlHooks {
       ctx.quiet.clearMute();
       return ctx.quiet.describe(now());
     },
+    welcome() {
+      return welcomeText(ctx, db);
+    },
+    setWelcome(input) {
+      const catchup = ctx.welcomeCatchup;
+      if (!catchup) return "Welcome check is not available in this process.";
+      const trimmed = input.trim();
+      if (trimmed.toLowerCase() === "default") {
+        deleteControlSetting(db, WELCOME_CATCHUP_SETTING_KEY);
+        return confirmWelcomeCatchup("clear", catchup.yamlMs, catchup.apply(catchup.yamlMs), catchup.yamlMs);
+      }
+      const parsed = parseWelcomeCatchupInput(trimmed);
+      if (!parsed.ok) return parsed.message;
+      putControlSetting(db, WELCOME_CATCHUP_SETTING_KEY, String(parsed.ms));
+      return confirmWelcomeCatchup("set", parsed.ms, catchup.apply(parsed.ms), catchup.yamlMs);
+    },
     updates() {
       const updater = readUpdater(ctx.config.root, ctx.env);
       if (!updater.installed) return "Updater not installed\nRestart is still available.";
@@ -449,6 +483,17 @@ export function updateHistoryAlerts(root: string, env: NodeJS.ProcessEnv): {
 
 export function readNotice(config: ControlConfig): string {
   return readOpsNotice(config.noticePath);
+}
+
+function welcomeText(ctx: ControlContext, db: ControlContext["store"]["db"]): string {
+  const catchup = ctx.welcomeCatchup;
+  if (!catchup) return "Welcome check is not available in this process.";
+  return describeWelcomeCatchup({
+    yamlMs: catchup.yamlMs,
+    envMs: catchup.envMs,
+    savedMs: savedWelcomeCatchupMs(controlSetting(db, WELCOME_CATCHUP_SETTING_KEY)),
+    activityOn: catchup.activityOn,
+  });
 }
 
 function releaseView(ctx: ControlContext): { text: string; hash: string } {

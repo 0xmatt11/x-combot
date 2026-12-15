@@ -197,17 +197,23 @@ export class ChatPoller {
   private streamMissLatched = false;
   /** `clock()` when the current tick started. */
   private lastPollStartedAt: number | undefined;
+  /** The armed timer is a wake catch-up, not a normal poll. */
+  private timerWake = false;
+  private intervalMs: number;
+  private idleMaxMs: number;
 
   constructor(
     private readonly chat: ChatService,
     private readonly store: Store,
     private readonly engine: ModerationEngine,
-    private readonly intervalMs: number,
+    intervalMs: number,
     conversationIds: readonly string[],
     private readonly maxResults: number,
-    private readonly idleMaxMs = intervalMs,
+    idleMaxMs = intervalMs,
     options: ChatPollerOptions = {},
   ) {
+    this.intervalMs = intervalMs;
+    this.idleMaxMs = idleMaxMs;
     this.idleMs = intervalMs;
     this.policy =
       options.policy ?? chatListenPolicy({ mode: "allowlist", allowIds: conversationIds });
@@ -238,6 +244,26 @@ export class ChatPoller {
 
   get conversationIds(): readonly string[] {
     return [...this.ids];
+  }
+
+  /**
+   * Change the start-to-start interval without restarting.
+   * `lockIdle` keeps quiet polls on that same interval, which is how the
+   * Activity welcome catch-up runs. A waiting timer moves to the new interval
+   * measured from the last tick. A 429/402 backoff is left alone. A tick
+   * already in flight uses the new interval when it schedules the next one.
+   */
+  setIntervalMs(ms: number, lockIdle = false): void {
+    if (!Number.isFinite(ms) || ms < 1) return;
+    const next = Math.floor(ms);
+    this.intervalMs = next;
+    if (lockIdle) {
+      this.idleMaxMs = next;
+      this.idleMs = next;
+    } else if (this.idleMs < next) {
+      this.idleMs = next;
+    }
+    this.rescheduleForInterval();
   }
 
   start(): void {
@@ -640,14 +666,27 @@ export class ChatPoller {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     this.armedAt = undefined;
+    this.timerWake = false;
   }
 
   private schedule(delayMs: number, wake = false): void {
     this.clearTimer();
+    this.timerWake = wake;
     this.armedAt = this.clock() + delayMs;
     this.timer = setTimeout(() => {
       void this.tick(wake ? { wake: true } : undefined);
     }, delayMs);
+  }
+
+  /** Move a normal waiting timer. A backoff wait stays where it is. */
+  private rescheduleForInterval(): void {
+    if (this.stopped || this.ticking || this.timer === undefined) return;
+    if (this.backoffActive()) return;
+    if (this.lastPollStartedAt === undefined) return;
+    const wake = this.timerWake;
+    const elapsed = Math.max(0, this.clock() - this.lastPollStartedAt);
+    const target = Math.max(this.intervalMs, this.idleMs);
+    this.schedule(Math.max(0, target - elapsed), wake);
   }
 
   private async pollConversation(
