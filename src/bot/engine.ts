@@ -729,7 +729,10 @@ export class ModerationEngine {
       const id = sent.dmEventId?.trim();
       if (captured && id) captured.push(id);
     });
-    this.chatHistory = createChatHistory(store.db, deps.chatHistory ?? {});
+    this.chatHistory = createChatHistory(store.db, {
+      ...(deps.chatHistory ?? {}),
+      ...(deps.archiveOnly ? { archiveLinks: true } : {}),
+    });
     this.archiveOnly = deps.archiveOnly === true;
     this.chatMediaBackfillEnabled = deps.chatMediaBackfillEnabled !== false;
     this.mediaBackfillDecryptAttempts =
