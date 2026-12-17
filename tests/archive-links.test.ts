@@ -9,7 +9,11 @@ import {
 } from "../src/bot/archive-links.js";
 import { createChatHistory } from "../src/bot/chat-history.js";
 import { ModerationEngine } from "../src/bot/engine.js";
-import { refillBlankArchiveLinks, REFILL_LINKS_COMMAND } from "../src/cli/history-refill-links.js";
+import {
+  refillBlankArchiveLinks,
+  refillLinksDelayMs,
+  REFILL_LINKS_COMMAND,
+} from "../src/cli/history-refill-links.js";
 import { chatEventToDm } from "../src/chat/normalize.js";
 import { Store } from "../src/store.js";
 import type { BotRuntimeConfig, DefaultsConfig, DmEvent } from "../src/types.js";
@@ -139,6 +143,54 @@ describe("archive history rows", () => {
     expect(rowCount(store, "blank-1")).toBe(1);
     store.close();
   });
+
+  it("waits out a 429 and resumes from the saved pagination token", async () => {
+    const store = new Store(":memory:");
+    const history = createChatHistory(store.db);
+    history.observe(postEvent("blank-1"));
+    const calls: Array<string | undefined> = [];
+    let attempt = 0;
+    const waits: number[] = [];
+    const result = await refillBlankArchiveLinks({
+      history,
+      delayMs: 25,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+      listPage: async (_conversationId, paginationToken) => {
+        calls.push(paginationToken);
+        attempt += 1;
+        if (attempt === 1) {
+          const error = new Error("HTTP 429") as Error & { status: number; retryAfterMs: number };
+          error.status = 429;
+          error.retryAfterMs = 1500;
+          throw error;
+        }
+        if (!paginationToken) {
+          return { events: [postEvent("blank-1")], nextToken: "older" };
+        }
+        return { events: [], nextToken: undefined };
+      },
+    });
+    expect(result.rateLimitWaits).toBe(1);
+    expect(waits).toEqual([1500, 25]);
+    expect(calls).toEqual([undefined, undefined, "older"]);
+    expect(history.linkRefillCursor(GROUP)).toEqual({ cursor: null, done: true });
+    expect(storedText(store, "blank-1")).toBe(archiveStatusUrl(POST));
+
+    const resumed: Array<string | undefined> = [];
+    history.saveLinkRefillCursor(GROUP, "older", false);
+    history.observe(postEvent("blank-2"));
+    await refillBlankArchiveLinks({
+      history,
+      listPage: async (_conversationId, paginationToken) => {
+        resumed.push(paginationToken);
+        return { events: [], nextToken: undefined };
+      },
+    });
+    expect(resumed).toEqual(["older"]);
+    store.close();
+  });
 });
 
 describe("archive engine link text", () => {
@@ -169,6 +221,8 @@ describe("archive engine link text", () => {
 describe("history:refill-links", () => {
   it("names the command and refuses to run unless ARCHIVE_ONLY is set", async () => {
     expect(REFILL_LINKS_COMMAND).toBe("npm run history:refill-links");
+    expect(refillLinksDelayMs({ REFILL_LINKS_DELAY_MS: "0" } as NodeJS.ProcessEnv)).toBe(0);
+    expect(refillLinksDelayMs({} as NodeJS.ProcessEnv)).toBe(2000);
     const prior = process.env.ARCHIVE_ONLY;
     delete process.env.ARCHIVE_ONLY;
     expect(() => requireArchiveOnlyScript("history:refill-links")).toThrow(/ARCHIVE_ONLY=true/);

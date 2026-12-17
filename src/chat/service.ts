@@ -73,7 +73,13 @@ import {
 import { loadWasmModule } from "./wasm-engine.js";
 import type { ChatHttp, RawChatEvent, RawChatEventsPage } from "./http.js";
 import { chatEventToDm, cipherReplayKey } from "./normalize.js";
-import { newestRawId, nextWatermarkId, normalizeChatPage, rawEventsAfterWatermark } from "./raw.js";
+import {
+  newestRawId,
+  newerOnNewestPage,
+  nextWatermarkId,
+  normalizeChatPage,
+  rawEventsAfterWatermark,
+} from "./raw.js";
 import {
   DECRYPT_KEY_REFRESH_MIN_MS,
   EMPTY_REMOTE_PUBLIC_KEY_TTL_MS,
@@ -661,10 +667,17 @@ export class ChatService {
       this.warnSkippedCiphertext(conversationId, raw, version);
       decryptedIds.add(raw.id);
     }
+    // Only the newest page may hold the live cursor. A decrypt failure on an
+    // older page fetched to find the watermark must not pin it, or every later
+    // poll re-walks that gap and never follows the tip.
     return {
       newestId,
       events: fresh.reverse(),
-      watermarkId: nextWatermarkId(newer, decryptedIds, watermarkId),
+      watermarkId: nextWatermarkId(
+        newerOnNewestPage(pages[0], watermarkId),
+        decryptedIds,
+        watermarkId,
+      ),
     };
   }
 
