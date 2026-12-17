@@ -716,11 +716,17 @@ export class ChatService {
       });
       passIds = decided.passIds;
       this.noteArchiveUndecryptable(conversationId, tip, decided.finalizedIds);
+      if (decided.hold) {
+        log.debug(
+          `Archive cursor held at ${decided.hold.eventId} in ${conversationId}: ${decided.hold.reason}`,
+        );
+      }
     }
     // Only the newest page may hold the live cursor. A decrypt failure on an
     // older page fetched to find the watermark must not pin it, or every later
-    // poll re-walks that gap and never follows the tip. Archive mode also
-    // steps past a permanent failure on that newest page.
+    // poll re-walks that gap and never follows the tip. Archive mode steps
+    // past every non-transient outcome on that newest page and stops only
+    // for a transient decrypt error that is still inside its retry window.
     return {
       newestId,
       events: fresh.reverse(),

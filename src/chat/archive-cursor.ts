@@ -54,10 +54,19 @@ export function archiveHoldExpired(
   return nowMs - hold.sinceMs >= limits.maxMs;
 }
 
+export interface ArchiveCursorHold {
+  eventId: string;
+  reason: string;
+}
+
 /**
  * Event ids the archive cursor may move past.
- * Permanent failures pass immediately. Transient failures pass after the
- * poll count or the time limit. Successful decrypts are already in `decryptedIds`.
+ * Anything that is not a live transient decrypt error passes: a stored
+ * message, a decrypted event this process does not keep (removed reaction,
+ * read receipt, typing, other group changes), a permanent failure, and a
+ * key-rotation group change. A transient failure passes only after the poll
+ * count or the time limit. `hold` is the oldest event that still blocks the
+ * cursor, which is the one `nextWatermarkId` stops on.
  */
 export function archiveCursorPassIds(input: {
   raws: readonly { id?: string; encoded_event?: string }[];
@@ -68,9 +77,10 @@ export function archiveCursorPassIds(input: {
   holdKey: (eventId: string) => string;
   nowMs: number;
   limits: { polls: number; maxMs: number };
-}): { passIds: Set<string>; finalizedIds: string[] } {
+}): { passIds: Set<string>; finalizedIds: string[]; hold?: ArchiveCursorHold } {
   const passIds = new Set(input.decryptedIds);
   const finalizedIds: string[] = [];
+  const holdReasons = new Map<string, string>();
   for (const raw of input.raws) {
     const id = raw.id?.trim();
     if (!id || passIds.has(id)) {
@@ -85,11 +95,12 @@ export function archiveCursorPassIds(input: {
     }
     if (!raw.encoded_event) continue;
     const message = input.errorsByEncoded.get(raw.encoded_event);
-    if (!message) continue;
-    if (isPermanentArchiveDecryptError(message)) {
+    if (!message || isPermanentArchiveDecryptError(message)) {
+      // No error means the ciphertext decrypted and was ignored, or it was
+      // never a failure. Either way a later poll will not turn it into a message.
       passIds.add(id);
-      finalizedIds.push(id);
       input.holds.delete(input.holdKey(id));
+      if (message) finalizedIds.push(id);
       continue;
     }
     const key = input.holdKey(id);
@@ -102,7 +113,22 @@ export function archiveCursorPassIds(input: {
       passIds.add(id);
       finalizedIds.push(id);
       input.holds.delete(key);
+      continue;
     }
+    holdReasons.set(
+      id,
+      `transient decrypt failure, poll ${hold.polls} of ${input.limits.polls}: ${message}`,
+    );
   }
-  return { passIds, finalizedIds };
+  let blocking: ArchiveCursorHold | undefined;
+  for (const raw of [...input.raws].reverse()) {
+    const id = raw.id?.trim();
+    if (!id || !raw.encoded_event || passIds.has(id)) continue;
+    blocking = {
+      eventId: id,
+      reason: holdReasons.get(id) ?? "transient decrypt failure",
+    };
+    break;
+  }
+  return { passIds, finalizedIds, ...(blocking ? { hold: blocking } : {}) };
 }

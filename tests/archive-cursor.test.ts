@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { log } from "../src/log.js";
 import { createChatHistory } from "../src/bot/chat-history.js";
 import {
   archiveCursorPassIds,
@@ -43,6 +44,10 @@ describe("archive decrypt failures", () => {
       limits,
     });
     expect(first.passIds.has("evt")).toBe(false);
+    expect(first.hold).toEqual({
+      eventId: "evt",
+      reason: "transient decrypt failure, poll 1 of 2: network down",
+    });
     const second = archiveCursorPassIds({
       raws,
       decryptedIds: new Set(),
@@ -55,6 +60,7 @@ describe("archive decrypt failures", () => {
     });
     expect(second.passIds.has("evt")).toBe(true);
     expect(second.finalizedIds).toEqual(["evt"]);
+    expect(second.hold).toBeUndefined();
     holds.set("evt", { polls: 3, sinceMs: 0 });
     archiveCursorPassIds({
       raws,
@@ -67,6 +73,29 @@ describe("archive decrypt failures", () => {
       limits,
     });
     expect(holds.has("evt")).toBe(false);
+  });
+
+  it("passes a decrypted event that is not a message and holds only a transient error", () => {
+    const holds = new Map<string, { polls: number; sinceMs: number }>();
+    const raws = [
+      { id: "newer", encoded_event: "good" },
+      { id: "react", encoded_event: "react" },
+      { id: "net", encoded_event: "net" },
+    ];
+    const decided = archiveCursorPassIds({
+      raws,
+      decryptedIds: new Set(["newer"]),
+      errorsByEncoded: new Map([["net", "network down"]]),
+      keyRotationIds: new Set(),
+      holds,
+      holdKey: (id) => id,
+      nowMs: 0,
+      limits: { polls: 8, maxMs: 60_000 },
+    });
+    expect(decided.passIds.has("react")).toBe(true);
+    expect(decided.passIds.has("net")).toBe(false);
+    expect(decided.finalizedIds).toEqual([]);
+    expect(decided.hold?.eventId).toBe("net");
   });
 });
 
@@ -165,6 +194,69 @@ describe("archive live cursor", () => {
     expect(row?.text).toBe(UNDECRYPTABLE_TEXT);
     store.close();
   });
+
+  it("moves to the newest event when a removed reaction sits ahead of real messages", async () => {
+    const store = new Store(":memory:");
+    const http = scriptedHttp([
+      page([
+        { id: "newer", encoded_event: "good-b64", sender_id: "s1" },
+        { id: "react", encoded_event: "react-b64", sender_id: "s2" },
+        { id: "older", encoded_event: "older-b64", sender_id: "s1" },
+        { id: "mark" },
+      ]),
+    ]);
+    const chat = new ChatService(http, cipher(), store, {
+      archiveCursor: true,
+      publicKeySummaryIntervalMs: 3_600_000,
+    });
+    const pulled = await chat.pullNew(GROUP, "mark", 50);
+    expect(pulled.events.map((event) => event.text)).toEqual(["before", "hello"]);
+    expect(pulled.watermarkId).toBe("newer");
+    expect(
+      createChatHistory(store.db).listMessages(GROUP).some((row) => row.message_id === "react"),
+    ).toBe(false);
+    store.close();
+  });
+
+  it("does not move the posting bot past a removed reaction", async () => {
+    const store = new Store(":memory:");
+    const http = scriptedHttp([
+      page([
+        { id: "newer", encoded_event: "good-b64", sender_id: "s1" },
+        { id: "react", encoded_event: "react-b64", sender_id: "s2" },
+        { id: "older", encoded_event: "older-b64", sender_id: "s1" },
+        { id: "mark" },
+      ]),
+    ]);
+    const chat = new ChatService(http, cipher(), store, { publicKeySummaryIntervalMs: 3_600_000 });
+    const pulled = await chat.pullNew(GROUP, "mark", 50);
+    expect(pulled.events.map((event) => event.text)).toEqual(["before", "hello"]);
+    expect(pulled.watermarkId).toBe("older");
+    store.close();
+  });
+
+  it("logs the event id and reason when a transient error holds the cursor", async () => {
+    const store = new Store(":memory:");
+    const http = scriptedHttp([
+      page([
+        { id: "newer", encoded_event: "good-b64", sender_id: "s1" },
+        { id: "net", encoded_event: "net-b64", sender_id: "s2" },
+        { id: "mark" },
+      ]),
+    ]);
+    const debug = vi.spyOn(log, "debug").mockImplementation(() => {});
+    const chat = new ChatService(http, cipher(), store, {
+      archiveCursor: true,
+      publicKeySummaryIntervalMs: 3_600_000,
+    });
+    const pulled = await chat.pullNew(GROUP, "mark", 50);
+    expect(pulled.watermarkId).toBeUndefined();
+    expect(debug).toHaveBeenCalledWith(
+      `Archive cursor held at net in ${GROUP}: transient decrypt failure, poll 1 of 8: network down`,
+    );
+    debug.mockRestore();
+    store.close();
+  });
 });
 
 function page(
@@ -231,14 +323,23 @@ function cipher(): ChatCipher {
       eventsB64.forEach((blob, index) => {
         if (blob === "nosign-b64") errors[String(index)] = "no signing key";
         else if (blob === "net-b64") errors[String(index)] = "network down";
-        else if (blob === "good-b64") {
+        else if (blob === "good-b64" || blob === "older-b64") {
           messages.push({
             originalB64: blob,
             event: {
               type: "message",
-              id: "good",
+              id: blob,
               senderId: "s1",
-              content: { contentType: "text", text: "hello" },
+              content: { contentType: "text", text: blob === "older-b64" ? "before" : "hello" },
+            },
+          });
+        } else if (blob === "react-b64") {
+          messages.push({
+            originalB64: blob,
+            event: {
+              type: "message",
+              senderId: "s2",
+              content: { contentType: "reactionRemoved", emoji: "x" },
             },
           });
         } else if (blob === "rotate-b64") {
