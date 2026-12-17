@@ -942,6 +942,13 @@ async function openChatService(
           : env.chatPublicKeysSummaryMinutes * 60_000,
       ownerId: env.botOwnerId,
       globalAdminIds: env.adminIds,
+      ...(env.archiveOnly
+        ? {
+            archiveCursor: true,
+            archiveDecryptRetryPolls: env.archiveDecryptRetryPolls,
+            archiveDecryptRetryMs: env.archiveDecryptRetryMinutes * 60_000,
+          }
+        : {}),
     });
   } catch (error) {
     if (!listen.implicitAll) throw error;
