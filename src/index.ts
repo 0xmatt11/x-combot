@@ -1,5 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
+import {
+  ARCHIVE_ONLY_LOG_LINE,
+  archiveRuntime,
+  resolveActingUserId,
+} from "./archive-mode.js";
 import { loadDefaults, normalizeBoobsConfig, normalizeXpConfig } from "./config.js";
 import { loadEnv, type Env } from "./env.js";
 import { startLlmRetryDrain } from "./llm/chat-retry.js";
@@ -52,6 +57,8 @@ import { startActivityWebhook, type ActivityWebhook } from "./chat/activity-webh
 import {
   CHAT_HISTORY_PRUNE_INTERVAL_MS,
   chatHistoryHasRetentionLimit,
+  loadMediaBackfillDecryptAttempts,
+  MAX_MEDIA_BACKFILL_DECRYPT_ATTEMPTS,
 } from "./bot/chat-history.js";
 import { createChatMediaBackup, defaultChatMediaRoot } from "./chat/media-backup.js";
 import { CHAT_WATERMARK_PREFIX, isChatGroupId } from "./chat/ids.js";
@@ -112,6 +119,14 @@ installProcessGuards();
 async function main(): Promise<void> {
   const env = loadEnv(true);
   const defaults = loadDefaults(env.configPath);
+  const plan = archiveRuntime({
+    archiveOnly: env.archiveOnly,
+    activitySubscribe: env.activitySubscribe !== false,
+    historyEnabled: env.chatHistoryEnabled,
+    mediaBackupEnabled: env.chatMediaBackupEnabled,
+    mediaBackfillEnabled: env.chatMediaBackfillEnabled,
+  });
+  if (plan.archiveOnly) log.info(ARCHIVE_ONLY_LOG_LINE);
   const store = new Store(env.databasePath);
 
   const diskTokens = loadTokensFromDisk(env.tokenPath);
@@ -155,8 +170,9 @@ async function main(): Promise<void> {
       : undefined,
   );
   const alertGate = new AlertGate(quietHours, opsConfig.alertDedupeMs, () => Date.now());
-  const rawAlerts =
-    controlConfig.enabled && controlConfig.token
+  const rawAlerts = !plan.telegramAlerts
+    ? { enabled: false, send: async () => false }
+    : controlConfig.enabled && controlConfig.token
       ? createFanoutSender(controlConfig.token, controlConfig.allowedUserIds)
       : createTelegramSender({ token: opsConfig.telegramToken, chatId: opsConfig.telegramChatId });
   const alertSender = wrapAlertSender(rawAlerts, alertGate);
@@ -176,11 +192,13 @@ async function main(): Promise<void> {
   log.info(`Authenticated as @${me.username ?? "unknown"} (${me.id})`);
   if (takeRecoveryMarker(recoveryPathBeside(env.databasePath))) {
     resumedFromHeal = true;
-    try {
-      await opsAlerts.recovered();
-      await client.sendDirectMessage(env.botOwnerId, "x-combot is back online.");
-    } catch {
-      log.warn("Back online notice failed");
+    if (plan.ownerBackOnlineDm) {
+      try {
+        await opsAlerts.recovered();
+        await client.sendDirectMessage(env.botOwnerId, "x-combot is back online.");
+      } catch {
+        log.warn("Back online notice failed");
+      }
     }
   }
 
@@ -341,7 +359,7 @@ async function main(): Promise<void> {
   const meowUrls = loadMeowBank({ bankPath: defaultMeowBankPath() });
   log.info(`!meow kitten bank loaded (${meowUrls.length} stills). Cataas is tried first.`);
 
-  const botUserId = env.botUserId ?? me.id;
+  const botUserId = resolveActingUserId(env.botUserId, me.id);
   const identityPresent = Boolean(env.chatPin) || fs.existsSync(env.chatKeysPath);
   let listen = resolveChatListen({
     chatListen: env.chatListen,
@@ -353,12 +371,14 @@ async function main(): Promise<void> {
   const chatService = await openChatService(env, client, store, botUserId, listen);
   if (!chatService) listen = { ...listen, enabled: false };
   const xClient: XClient = chatService ? new RoutedXClient(client, chatService) : client;
-  const mediaRoot = defaultChatMediaRoot(env.databasePath);
+  const mediaRoot = env.chatMediaDir ?? defaultChatMediaRoot(env.databasePath);
   const mediaBackup = createChatMediaBackup({
     rootDir: mediaRoot,
     cwd: process.cwd(),
-    enabled: env.chatHistoryEnabled && env.chatMediaBackupEnabled && Boolean(chatService),
-    ...(env.chatMediaBackupMaxBytes !== undefined ? { maxBytes: env.chatMediaBackupMaxBytes } : {}),
+    enabled: (plan.archiveOnly || (env.chatHistoryEnabled && env.chatMediaBackupEnabled)) && Boolean(chatService),
+    ...(plan.keepAllMedia || env.chatMediaBackupMaxBytes === undefined
+      ? {}
+      : { maxBytes: env.chatMediaBackupMaxBytes }),
     download: (conversationId, mediaHashKey, maxBytes) =>
       client.downloadChatMedia(conversationId, mediaHashKey, { maxBytes }),
     decrypt: (conversationId, keyVersion, bytes, context) => {
@@ -382,8 +402,9 @@ async function main(): Promise<void> {
       globalAdminIds: env.adminIds,
       defaults,
     },
-    llmClient,
+    plan.llmReplies ? llmClient : undefined,
     {
+      archiveOnly: plan.archiveOnly,
       imageSearch: createImageSearch({
         provider: searchProvider,
         apiKey: env.boobsSearchApiKey,
@@ -423,12 +444,19 @@ async function main(): Promise<void> {
       },
       recentMessagesPath: env.chatRecentMessagesPath,
       chatHistory: {
-        enabled: env.chatHistoryEnabled,
-        maxMessages: env.chatHistoryMaxMessages,
-        maxDays: env.chatHistoryMaxDays,
+        enabled: plan.historyRecording,
+        maxMessages: plan.archiveOnly ? 0 : env.chatHistoryMaxMessages,
+        maxDays: plan.archiveOnly ? 0 : env.chatHistoryMaxDays,
         includeDeleted: env.chatHistoryIncludeDeleted,
       },
       chatMediaBackup: mediaBackup,
+      ...(plan.archiveOnly
+        ? {
+            mediaBackfillDecryptAttempts: process.env.CHAT_MEDIA_BACKFILL_DECRYPT_ATTEMPTS?.trim()
+              ? loadMediaBackfillDecryptAttempts()
+              : MAX_MEDIA_BACKFILL_DECRYPT_ATTEMPTS,
+          }
+        : {}),
       opsConfig,
       activity: opsActivity,
       onBackup: (ok) => {
@@ -439,34 +467,36 @@ async function main(): Promise<void> {
     },
   );
   const historyLimited =
-    env.chatHistoryEnabled &&
+    plan.historyRecording &&
+    !plan.archiveOnly &&
     chatHistoryHasRetentionLimit(env.chatHistoryMaxMessages, env.chatHistoryMaxDays);
-  if (env.chatHistoryEnabled) {
+  if (plan.historyRecording) {
     log.info(
-      `Chat history is on in ${env.databasePath} (plaintext, mode 0600). ${historyRetentionSentence(env.chatHistoryMaxMessages, env.chatHistoryMaxDays)} Deleted rows stay in LLM context: ${env.chatHistoryIncludeDeleted}. Backfill is one events page after each successful Chat poll.`,
+      `Chat history is on in ${env.databasePath} (plaintext, mode 0600). ${historyRetentionSentence(plan.archiveOnly ? 0 : env.chatHistoryMaxMessages, plan.archiveOnly ? 0 : env.chatHistoryMaxDays)} Deleted rows stay in LLM context: ${env.chatHistoryIncludeDeleted}. Backfill is one events page after each successful Chat poll.`,
     );
   } else {
     log.info("Chat history is off (CHAT_HISTORY_ENABLED=false). !ask reads X history directly.");
   }
   if (mediaBackup.enabled) {
-    const cap =
-      env.chatMediaBackupMaxBytes === undefined
+    const cap = plan.keepAllMedia
+      ? "No size cap. Photos, GIFs, video, audio, and other files are kept."
+      : env.chatMediaBackupMaxBytes === undefined
         ? "No size cap."
         : `Files over ${env.chatMediaBackupMaxBytes} bytes are skipped.`;
     log.info(
       `Chat media backup is on under ${mediaRoot} (mode 0600). ${cap} Downloads run after the message is stored and wait out X rate limits.`,
     );
-    if (env.chatMediaBackfillEnabled) {
+    if (plan.mediaBackfill) {
       const gap = engine.chatMediaBackfillStatus();
       log.info(
-        `Chat media backfill is on. ${gap.remainingMessages} messages have media and no file yet. Files saved=${gap.saved} pending=${gap.pending} failed=${gap.failed} no_hash=${gap.noHash} unavailable=${gap.unavailable}. One events page per poll after history backfill is idle.`,
+        `Chat media backfill is on. ${gap.remainingMessages} messages have media and no file yet. Files saved=${gap.saved} pending=${gap.pending} failed=${gap.failed} skipped=${gap.skipped} no_hash=${gap.noHash} unavailable=${gap.unavailable}. One events page per poll after history backfill is idle.`,
       );
     } else {
       log.info(
         "Chat media backfill is off (CHAT_MEDIA_BACKFILL_ENABLED=false). New attachments are still saved.",
       );
     }
-  } else if (!env.chatMediaBackupEnabled) {
+  } else if (!plan.archiveOnly && !env.chatMediaBackupEnabled) {
     log.info("Chat media backup is off (CHAT_MEDIA_BACKUP_ENABLED=false).");
   }
   const historyPrune = historyLimited
@@ -497,8 +527,9 @@ async function main(): Promise<void> {
     listAuthorized: () => store.listChatAuthorizations(),
     runCommand: (request) => engine.runQueuedCommand(request),
   });
-  notificationPoller.start();
-  const releaseAnnouncements = startReleaseAnnouncements({
+  if (plan.commands) notificationPoller.start();
+  const releaseAnnouncements = plan.releaseAnnouncements
+    ? startReleaseAnnouncements({
     root: process.cwd(),
     ownerId: env.botOwnerId,
     globalAdminIds: env.adminIds,
@@ -517,10 +548,13 @@ async function main(): Promise<void> {
       await xClient.sendDirectMessage(userId, text);
     },
     lookup: (username) => xClient.getUserByUsername(username),
-  });
-  log.info(
-    `Ready notifications: drop JSON in ${readyNotifications.pending}. Sent files move to done/; failures move to failed/. A file with "run": true executes an allowlisted command such as !milady.`,
-  );
+  })
+    : { stop() {} };
+  if (plan.commands) {
+    log.info(
+      `Ready notifications: drop JSON in ${readyNotifications.pending}. Sent files move to done/; failures move to failed/. A file with "run": true executes an allowlisted command such as !milady.`,
+    );
+  }
 
   const intervalMs = env.pollIntervalMs ?? defaults.poll.interval_ms;
   const activity = resolveActivitySettings(env, defaults);
@@ -552,7 +586,7 @@ async function main(): Promise<void> {
     yamlMs: activity.pollIntervalMs,
     primaryMs: intervalMs,
   });
-  if (activityOn) {
+  if (plan.welcomeCatchup && activityOn) {
     const source = resolveWelcomeCatchup({
       envMs: env.chatPollIntervalMs,
       savedMs: welcomeSaved,
@@ -586,9 +620,8 @@ async function main(): Promise<void> {
               ? undefined
               : env.chatWakeCommandMaxAgeMinutes * 60_000,
           wakeMaxGroups: env.chatWakeMaxGroups,
-          historyBackfill: env.chatHistoryEnabled,
-          mediaBackfill:
-            env.chatHistoryEnabled && env.chatMediaBackupEnabled && env.chatMediaBackfillEnabled,
+          historyBackfill: plan.historyBackfill,
+          mediaBackfill: plan.mediaBackfill,
           pollConcurrency: loadChatPollConcurrency(),
           onPollTiming: (timing) => {
             streamLiveness.lastPollAt = timing.startedAt;
@@ -632,7 +665,7 @@ async function main(): Promise<void> {
         botUserId,
         enabled: activity.enabled,
         transport: activity.transport,
-        subscribe: activity.subscribe,
+        subscribe: plan.archiveOnly ? plan.activitySubscribe : activity.subscribe,
         bearerToken: activity.bearerToken,
         webhookPort: activity.webhookPort,
         webhookPath: activity.webhookPath,
@@ -697,7 +730,7 @@ async function main(): Promise<void> {
     );
   }
 
-  const llmRetryDrain = startLlmRetryDrain(engine);
+  const llmRetryDrain = plan.llmReplies ? startLlmRetryDrain(engine) : { stop() {} };
 
   const hangConfig = loadHangWatchdogConfig();
   const watchStream = Boolean(activityRuntime?.stream);
@@ -762,7 +795,7 @@ async function main(): Promise<void> {
     },
   });
   if (activity.enabled) opsStream = opsStream === "off" ? "starting" : opsStream;
-  opsRuntime = await startOpsRuntime({
+  if (plan.opsDigests) opsRuntime = await startOpsRuntime({
     config: opsConfig,
     activity: opsActivity,
     alerts: opsAlerts,
@@ -793,7 +826,7 @@ async function main(): Promise<void> {
     },
     exit: (code) => shutdown(code),
   });
-  controlPanel = startTelegramControl({
+  if (plan.telegramControl || plan.telegramAlerts) controlPanel = startTelegramControl({
     config: controlConfig,
     sender: rawAlerts,
     gate: alertGate,
@@ -840,19 +873,23 @@ async function main(): Promise<void> {
     opsConfig.dashboardHttp &&
     Boolean(opsConfig.dashboardToken) &&
     opsConfig.dashboardToken!.length >= DASHBOARD_TOKEN_MIN;
-  log.info(
-    pageOn
-      ? "Status page is bound to localhost and requires a token."
-      : "Status page is off. The console screen reads a local file and does not listen.",
-  );
-  log.info(
-    alertSender.enabled
-      ? controlConfig.enabled
-        ? "Operator alerts use the control bot."
-        : "Operator alerts are on."
-      : "Operator alerts are off.",
-  );
-  if (!resumedFromHeal) void opsAlerts.startup();
+  if (plan.opsDigests) {
+    log.info(
+      pageOn
+        ? "Status page is bound to localhost and requires a token."
+        : "Status page is off. The console screen reads a local file and does not listen.",
+    );
+    log.info(
+      alertSender.enabled
+        ? controlConfig.enabled
+          ? "Operator alerts use the control bot."
+          : "Operator alerts are on."
+        : "Operator alerts are off.",
+    );
+  } else {
+    log.info("Archive-only mode: ops digests, the status page, and operator alerts are not started.");
+  }
+  if (!resumedFromHeal && plan.telegramAlerts) void opsAlerts.startup();
 
   process.on("SIGINT", () => shutdown(0));
   process.on("SIGTERM", () => shutdown(0));
@@ -903,6 +940,13 @@ async function openChatService(
           : env.chatPublicKeysSummaryMinutes * 60_000,
       ownerId: env.botOwnerId,
       globalAdminIds: env.adminIds,
+      ...(env.archiveOnly
+        ? {
+            archiveCursor: true,
+            archiveDecryptRetryPolls: env.archiveDecryptRetryPolls,
+            archiveDecryptRetryMs: env.archiveDecryptRetryMinutes * 60_000,
+          }
+        : {}),
     });
   } catch (error) {
     if (!listen.implicitAll) throw error;

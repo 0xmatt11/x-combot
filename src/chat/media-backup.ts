@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { ChatHistory } from "../bot/chat-history.js";
@@ -133,12 +134,40 @@ export function ciphertextCeiling(maxPlaintext: number): number {
   return maxPlaintext + Math.ceil(maxPlaintext / 32) + 4096;
 }
 
-export function chatMediaKindFromType(mediaType: number | undefined): ChatMediaKind {
+const VIDEO_EXTENSIONS = new Set(["mp4", "webm", "mov", "m4v", "mkv"]);
+const AUDIO_EXTENSIONS = new Set(["mp3", "m4a", "aac", "wav", "ogg", "opus", "flac"]);
+const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp", "heic", "heif", "avif", "svg"]);
+const FILE_EXTENSIONS = new Set(["bin", "pdf", "zip", "txt", "json"]);
+
+/** Kind from a filename when the Chat media type is missing. */
+export function chatMediaKindFromName(filename: string | undefined): ChatMediaKind | undefined {
+  const match = filename?.match(/\.([A-Za-z0-9]{1,8})$/);
+  const ext = match?.[1]?.toLowerCase();
+  if (!ext) return undefined;
+  if (ext === "gif" || ext === "gifv") return "gif";
+  if (VIDEO_EXTENSIONS.has(ext)) return "video";
+  if (AUDIO_EXTENSIONS.has(ext)) return "audio";
+  if (IMAGE_EXTENSIONS.has(ext)) return "image";
+  if (FILE_EXTENSIONS.has(ext)) return "file";
+  return undefined;
+}
+
+/**
+ * chat-xdk MediaType: 1 image, 2 gif, 3 video, 4 audio, 5 file, 6 svg.
+ * SVG is stored as an image. An omitted type uses the filename, then image.
+ */
+export function chatMediaKindFromType(mediaType: number | undefined, filename?: string): ChatMediaKind {
   if (mediaType === 2) return "gif";
   if (mediaType === 3) return "video";
   if (mediaType === 4) return "audio";
   if (mediaType === 5) return "file";
-  return "image";
+  if (mediaType === 1 || mediaType === 6) return "image";
+  return chatMediaKindFromName(filename) ?? "image";
+}
+
+/** SHA-256 of the plaintext bytes written to disk. */
+export function chatMediaContentSha256(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 export function mediaExtension(kind: ChatMediaKind, filename?: string): string {
@@ -222,7 +251,8 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
     gaveUp.set(job.key, reason);
     finish(job);
     if (persist && job.kind === "download") {
-      history?.markMediaFailed(job.conversationId, job.messageId, index);
+      if (isTooLarge(error)) history?.markMediaSkipped(job.conversationId, job.messageId, index);
+      else history?.markMediaFailed(job.conversationId, job.messageId, index);
     }
     const detail = shortError(error);
     log.warn(
@@ -324,6 +354,7 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
       kind: job.file.kind,
       path: written.storedPath,
       bytes: job.file.bytes.byteLength,
+      contentSha256: written.contentSha256,
     });
     finish(job);
   }
@@ -355,6 +386,7 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
       ext,
     });
     if (fileReady(absolute)) {
+      const onDisk = fs.readFileSync(absolute);
       history?.rememberMedia({
         conversationId: job.conversationId,
         messageId,
@@ -362,7 +394,8 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
         mediaHashKey: job.file.mediaHashKey,
         kind: job.file.kind,
         path: storedMediaPath(absolute, cwd),
-        bytes: fs.statSync(absolute).size,
+        bytes: onDisk.byteLength,
+        contentSha256: chatMediaContentSha256(onDisk),
       });
       finish(job);
       return;
@@ -437,6 +470,7 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
       ordinal: index,
       mediaHashKey: job.file.mediaHashKey,
       kind: job.file.kind,
+      contentSha256: written.contentSha256,
       path: written.storedPath,
       bytes: plaintext.byteLength,
     });
@@ -552,7 +586,7 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
             history?.mediaStatus(conversationId, resolved, file.index) ??
             history?.mediaStatus(conversationId, messageId, file.index) ??
             "none";
-          if (state === "saved" || state === "failed") continue;
+          if (state === "saved" || state === "failed" || state === "skipped") continue;
           const tooBig =
             maxBytes !== undefined &&
             file.filesizeBytes !== undefined &&
@@ -570,7 +604,7 @@ export function createChatMediaBackup(options: ChatMediaBackupOptions): ChatMedi
             messageTs: input.createdAt,
           });
           if (tooBig) {
-            history?.markMediaFailed(conversationId, resolved, file.index);
+            history?.markMediaSkipped(conversationId, resolved, file.index);
             log.warn(
               `Chat media backup skipped conversation=${conversationId} message=${resolved} index=${file.index} (${file.filesizeBytes} bytes exceeds the media backup cap of ${maxBytes})`,
             );
@@ -648,7 +682,7 @@ function writeMediaFile(input: {
   filename?: string;
   bytes: Uint8Array;
   now: () => number;
-}): { absolute: string; storedPath: string } {
+}): { absolute: string; storedPath: string; contentSha256: string } {
   const absolute = chatMediaAbsolutePath(input.rootDir, {
     conversationId: input.conversationId,
     messageId: input.messageId,
@@ -657,7 +691,12 @@ function writeMediaFile(input: {
     ext: mediaExtension(input.kind, input.filename),
   });
   if (!fileReady(absolute)) writePrivateFile(input.rootDir, absolute, input.bytes);
-  return { absolute, storedPath: storedMediaPath(absolute, input.cwd) };
+  const bytes = fileReady(absolute) ? fs.readFileSync(absolute) : input.bytes;
+  return {
+    absolute,
+    storedPath: storedMediaPath(absolute, input.cwd),
+    contentSha256: chatMediaContentSha256(bytes),
+  };
 }
 
 function writePrivateFile(rootDir: string, absolute: string, bytes: Uint8Array): void {

@@ -1,3 +1,4 @@
+import { refuseArchiveOnlyScript } from "../src/archive-mode.js";
 import type { ApiError } from "../src/x/live-client.js";
 import { loadEnv } from "../src/env.js";
 import { readKeyFile, writeKeyFile, generateIdentity, type ChatKeyFile } from "../src/chat/identity.js";
@@ -10,6 +11,7 @@ import { LiveXClient, loadTokensFromDisk } from "../src/x/live-client.js";
  * Does not print the private key. POST /2/users/{id}/public_keys is rate limited; a 429 stops.
  */
 async function main(): Promise<void> {
+  refuseArchiveOnlyScript("chat:register");
   const args = new Set(process.argv.slice(2));
   const force = args.has("--force");
   if (!args.has("--confirm") && !force) {

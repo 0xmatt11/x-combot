@@ -7,7 +7,15 @@ import {
   type SendImagesOptions,
   type SendImagesResult,
 } from "../x/image-attachments.js";
+import { createChatHistory } from "../bot/chat-history.js";
 import { log } from "../log.js";
+import {
+  archiveCursorPassIds,
+  DEFAULT_ARCHIVE_DECRYPT_RETRY_MINUTES,
+  DEFAULT_ARCHIVE_DECRYPT_RETRY_POLLS,
+  isKeyRotationGroupChange,
+  UNDECRYPTABLE_TEXT,
+} from "./archive-cursor.js";
 import {
   ChatMediaKeyMissingError,
   chatMediaKindFromType,
@@ -73,7 +81,13 @@ import {
 import { loadWasmModule } from "./wasm-engine.js";
 import type { ChatHttp, RawChatEvent, RawChatEventsPage } from "./http.js";
 import { chatEventToDm, cipherReplayKey } from "./normalize.js";
-import { newestRawId, nextWatermarkId, normalizeChatPage, rawEventsAfterWatermark } from "./raw.js";
+import {
+  newestRawId,
+  newerOnNewestPage,
+  nextWatermarkId,
+  normalizeChatPage,
+  rawEventsAfterWatermark,
+} from "./raw.js";
 import {
   DECRYPT_KEY_REFRESH_MIN_MS,
   EMPTY_REMOTE_PUBLIC_KEY_TTL_MS,
@@ -191,6 +205,15 @@ export interface ChatServiceOptions {
    * Must not throw; media backup records the file without a download.
    */
   onLocalMedia?: (media: LocalChatMedia) => void;
+  /**
+   * Archive-only. Permanent decrypt failures do not pin the live cursor, and
+   * the live read does not page backward once the watermark is on the newest page.
+   */
+  archiveCursor?: boolean;
+  /** Transient failures hold the cursor for this many polls. Archive-only. Default 8. */
+  archiveDecryptRetryPolls?: number;
+  /** Transient failures hold the cursor for this many milliseconds. Archive-only. Default 10 minutes. */
+  archiveDecryptRetryMs?: number;
 }
 
 interface DecryptBatch {
@@ -198,6 +221,8 @@ interface DecryptBatch {
   errors: Record<string, string>;
   errorsByBlob: Map<string, string>;
   raws: RawChatEvent[];
+  /** Group changes that decrypted as key rotation and are not messages. */
+  keyRotationIds: string[];
 }
 
 export interface ChatPull {
@@ -231,6 +256,12 @@ export class ChatService {
    * The next refresh waits {@link decryptRefreshMinMs}.
    */
   private readonly signatureRefreshedAt = new Map<string, number>();
+  /** Archive-only. Permanent decrypt failures do not pin the live cursor. */
+  private readonly archiveCursor: boolean;
+  private readonly archiveDecryptRetryPolls: number;
+  private readonly archiveDecryptRetryMs: number;
+  /** Transient decrypt failures, keyed by conversation and event id. */
+  private readonly archiveHolds = new Map<string, { polls: number; sinceMs: number }>();
   /** Successful public_keys writes. A cache hit does not increment this. */
   private readonly remoteFetchGeneration = new Map<string, number>();
   private readonly ownerId: string;
@@ -531,6 +562,17 @@ export class ChatService {
     this.ownerId = options?.ownerId?.trim() ?? "";
     this.globalAdminIds = options?.globalAdminIds ?? [];
     this.localMedia = options?.onLocalMedia;
+    this.archiveCursor = options?.archiveCursor === true;
+    const retryPolls = options?.archiveDecryptRetryPolls;
+    this.archiveDecryptRetryPolls =
+      typeof retryPolls === "number" && Number.isFinite(retryPolls) && retryPolls >= 1
+        ? Math.floor(retryPolls)
+        : DEFAULT_ARCHIVE_DECRYPT_RETRY_POLLS;
+    const retryMs = options?.archiveDecryptRetryMs;
+    this.archiveDecryptRetryMs =
+      typeof retryMs === "number" && Number.isFinite(retryMs) && retryMs >= 1
+        ? Math.floor(retryMs)
+        : DEFAULT_ARCHIVE_DECRYPT_RETRY_MINUTES * 60_000;
     this.nextPublicKeySummaryAt = this.now() + this.publicKeySummaryIntervalMs;
     if (this.remoteKeyCachePath) this.hydrateRemoteKeyCache();
     this.armPublicKeySummary();
@@ -590,7 +632,17 @@ export class ChatService {
       missingVersionsOn(newer, batch.errorsByBlob).filter(
         (version) => !this.gaveUpKeyVersions.has(missingKeyAttemptId(conversationId, version)),
       );
+    const newestIds = (pages[0]?.data ?? [])
+      .map((event) => event.id)
+      .filter((id): id is string => Boolean(id));
+    const watermarkOnNewest =
+      watermarkId === "empty" || newestIds.includes(watermarkId);
     let open = openMissing();
+    // Archive mode does not walk older pages once the live cursor is already
+    // on the newest page. A member with no signing key must not trigger that.
+    if (this.archiveCursor && watermarkOnNewest) {
+      open = [];
+    }
     if (open.length > 0) {
       const sought = open.filter((version) => !this.missingKeyFetchCoolingDown(conversationId, version));
       const versionsBefore = this.conversationKeys.get(conversationId)?.size ?? 0;
@@ -649,11 +701,69 @@ export class ChatService {
       this.warnSkippedCiphertext(conversationId, raw, version);
       decryptedIds.add(raw.id);
     }
+    const tip = newerOnNewestPage(pages[0], watermarkId);
+    let passIds = decryptedIds;
+    if (this.archiveCursor) {
+      const decided = archiveCursorPassIds({
+        raws: tip,
+        decryptedIds,
+        errorsByEncoded: batch.errorsByBlob,
+        keyRotationIds: new Set(batch.keyRotationIds),
+        holds: this.archiveHolds,
+        holdKey: (eventId) => `${conversationId}\0${eventId}`,
+        nowMs: this.now(),
+        limits: { polls: this.archiveDecryptRetryPolls, maxMs: this.archiveDecryptRetryMs },
+      });
+      passIds = decided.passIds;
+      this.noteArchiveUndecryptable(conversationId, tip, decided.finalizedIds);
+      if (decided.hold) {
+        log.debug(
+          `Archive cursor held at ${decided.hold.eventId} in ${conversationId}: ${decided.hold.reason}`,
+        );
+      }
+    }
+    // Only the newest page may hold the live cursor. A decrypt failure on an
+    // older page fetched to find the watermark must not pin it, or every later
+    // poll re-walks that gap and never follows the tip. Archive mode steps
+    // past every non-transient outcome on that newest page and stops only
+    // for a transient decrypt error that is still inside its retry window.
     return {
       newestId,
       events: fresh.reverse(),
-      watermarkId: nextWatermarkId(newer, decryptedIds, watermarkId),
+      watermarkId: nextWatermarkId(tip, passIds, watermarkId),
     };
+  }
+
+  /** One placeholder row per event the archive cursor will not retry. */
+  private noteArchiveUndecryptable(
+    conversationId: string,
+    raws: readonly { id?: string; sender_id?: string; created_at?: string }[],
+    eventIds: readonly string[],
+  ): void {
+    if (eventIds.length === 0) return;
+    const byId = new Map(raws.map((raw) => [raw.id, raw]));
+    try {
+      const history = createChatHistory(this.store.db);
+      for (const eventId of eventIds) {
+        const raw = byId.get(eventId);
+        history.observe({
+          id: eventId,
+          eventType: "MessageCreate",
+          conversationId,
+          ...(raw?.created_at ? { createdAt: raw.created_at } : {}),
+          ...(raw?.sender_id ? { senderId: raw.sender_id } : {}),
+          participantIds: [],
+          participants: [],
+          text: UNDECRYPTABLE_TEXT,
+          mentions: [],
+        });
+      }
+      log.info(
+        `Archive cursor skipped ${eventIds.length} undecryptable event(s) in ${conversationId}.`,
+      );
+    } catch (error) {
+      log.warn(`Archive cursor could not record an undecryptable event in ${conversationId}`, error);
+    }
   }
 
   /**
@@ -1905,7 +2015,13 @@ export class ChatService {
       }
     }
 
-    const empty: DecryptBatch = { events: [], errors: {}, errorsByBlob: new Map(), raws };
+    const empty: DecryptBatch = {
+      events: [],
+      errors: {},
+      errorsByBlob: new Map(),
+      raws,
+      keyRotationIds: [],
+    };
     if (encoded.length === 0) return empty;
     await this.keysReady;
     const fingerprints = new Map<string, string>();
@@ -1992,7 +2108,13 @@ export class ChatService {
       this.noteDecryptKeyFailure(conversationId, senderIds);
     }
     if (options?.logErrors !== false) {
-      this.reportDecryptErrors(conversationId, { errors: result.errors, errorsByBlob, events: [], raws });
+      this.reportDecryptErrors(conversationId, {
+        errors: result.errors,
+        errorsByBlob,
+        events: [],
+        raws,
+        keyRotationIds: [],
+      });
     }
     if (membersReady) {
       const failed = failedDecryptBlobs(encoded, result.errors);
@@ -2013,10 +2135,14 @@ export class ChatService {
     }
 
     const events: DmEvent[] = [];
+    const keyRotationIds: string[] = [];
     for (const raw of raws) {
       const decrypted = raw.encoded_event ? byB64.get(raw.encoded_event) : undefined;
       const dm = chatEventToDm(conversationId, raw, decrypted);
-      if (!dm) continue;
+      if (!dm) {
+        if (raw.id && isKeyRotationGroupChange(decrypted)) keyRotationIds.push(raw.id);
+        continue;
+      }
       this.store.rememberChatMessage(
         dm.id,
         dm.conversationId,
@@ -2069,7 +2195,7 @@ export class ChatService {
       events.push(placeholder);
     }
     if (refreshError && events.length === 0) throw refreshError;
-    return { events, errors: result.errors, errorsByBlob, raws };
+    return { events, errors: result.errors, errorsByBlob, raws, keyRotationIds };
   }
 
   /**
