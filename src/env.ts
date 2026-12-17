@@ -337,6 +337,16 @@ export interface Env {
    * moderation, announcements, digests, or Telegram.
    */
   archiveOnly: boolean;
+  /**
+   * Archive-only. Transient decrypt failures hold the live cursor for this
+   * many polls, then the cursor moves on. Default 8. Ignored unless ARCHIVE_ONLY.
+   */
+  archiveDecryptRetryPolls: number;
+  /**
+   * Archive-only. Transient decrypt failures hold the live cursor for this
+   * many minutes, then the cursor moves on. Default 10. Ignored unless ARCHIVE_ONLY.
+   */
+  archiveDecryptRetryMinutes: number;
   configPath: string;
   databasePath: string;
   tokenPath: string;
@@ -566,6 +576,10 @@ export function loadEnv(requireOwner = true): Env {
     adminIds: csv("ADMIN_IDS"),
     botUserId: optional("BOT_USER_ID"),
     archiveOnly: optionalBool("ARCHIVE_ONLY") ?? false,
+    archiveDecryptRetryPolls:
+      optionalPositiveInt("ARCHIVE_DECRYPT_RETRY_POLLS") ?? 8,
+    archiveDecryptRetryMinutes:
+      optionalPositiveInt("ARCHIVE_DECRYPT_RETRY_MINUTES") ?? 10,
     configPath: path.resolve(optional("CONFIG_PATH") ?? "config/default.yaml"),
     databasePath: path.resolve(optional("DATABASE_PATH") ?? "data/bot.sqlite"),
     tokenPath: path.resolve(optional("TOKEN_PATH") ?? "data/tokens.json"),
