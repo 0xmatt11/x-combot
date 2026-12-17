@@ -268,6 +268,13 @@ export function ensureChatHistorySchema(db: Database.Database): { fts: boolean }
     CREATE INDEX IF NOT EXISTS idx_chat_history_media_message
       ON chat_history_media (conversation_id, message_id);
 
+    CREATE TABLE IF NOT EXISTS chat_link_refill (
+      conversation_id TEXT PRIMARY KEY,
+      cursor TEXT,
+      done INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS chat_media_backfill (
       conversation_id TEXT PRIMARY KEY,
       cursor TEXT,
@@ -1653,6 +1660,32 @@ export class ChatHistory {
       row.sender_label,
     );
     return true;
+  }
+
+  /** Saved older-page token for `history:refill-links`. Null cursor means start at the newest page. */
+  linkRefillCursor(conversationId: string): { cursor: string | null; done: boolean } | undefined {
+    if (!this.enabled || !conversationId) return undefined;
+    ensureChatHistorySchema(this.db);
+    const row = this.db
+      .prepare("SELECT cursor, done FROM chat_link_refill WHERE conversation_id = ?")
+      .get(conversationId) as { cursor: string | null; done: number } | undefined;
+    if (!row) return undefined;
+    return { cursor: row.cursor, done: row.done === 1 };
+  }
+
+  saveLinkRefillCursor(conversationId: string, cursor: string | null, done: boolean, nowIso = new Date().toISOString()): void {
+    if (!this.enabled || !conversationId) return;
+    ensureChatHistorySchema(this.db);
+    this.db
+      .prepare(
+        `INSERT INTO chat_link_refill (conversation_id, cursor, done, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(conversation_id) DO UPDATE SET
+           cursor = excluded.cursor,
+           done = excluded.done,
+           updated_at = excluded.updated_at`,
+      )
+      .run(conversationId, cursor, done ? 1 : 0, nowIso);
   }
 
   /** Conversations that still have a message with blank text. */

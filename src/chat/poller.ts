@@ -736,30 +736,34 @@ export class ChatPoller {
     try {
       for (const event of pulled.events) {
         this.recordStreamMiss(event);
-        if (!wakeCounts) {
-          await this.engine.processEvent(event);
-          continue;
+        try {
+          if (!wakeCounts) {
+            await this.engine.processEvent(event);
+            continue;
+          }
+          const disposition = wakeCommandDisposition(
+            this.store,
+            event,
+            this.clock(),
+            this.wakeCommandMaxAgeMs,
+          );
+          if (disposition === "stale") {
+            markEventHandled(this.store, event);
+            wakeCounts.stale += 1;
+            continue;
+          }
+          const actions = await this.engine.processEvent(event);
+          if (disposition === "handled") wakeCounts.alreadyHandled += 1;
+          else if (disposition === "fresh" && actions.replies.length > 0) wakeCounts.answered += 1;
+        } catch (error) {
+          // One event must not drop the rest of this page.
+          log.error(`Chat event ${event.id} in ${conversationId} was not applied`, error);
         }
-        const disposition = wakeCommandDisposition(
-          this.store,
-          event,
-          this.clock(),
-          this.wakeCommandMaxAgeMs,
-        );
-        if (disposition === "stale") {
-          markEventHandled(this.store, event);
-          wakeCounts.stale += 1;
-          continue;
-        }
-        const actions = await this.engine.processEvent(event);
-        if (disposition === "handled") wakeCounts.alreadyHandled += 1;
-        else if (disposition === "fresh" && actions.replies.length > 0) wakeCounts.answered += 1;
       }
       return { sawNew: pulled.events.length > 0, seeded: false };
     } finally {
-      // Move only through events that decrypted. A failed decrypt stays at
-      // or before the cursor so the next poll can retry it (keys may verify
-      // later). A reply throw still advances when decrypt itself succeeded.
+      // Move only through events that decrypted. A failed decrypt on the
+      // newest page stays at or before the cursor. An older page cannot pin it.
       if (pulled.watermarkId) this.store.setWatermark(key, pulled.watermarkId);
     }
   }

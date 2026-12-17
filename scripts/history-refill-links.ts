@@ -1,6 +1,6 @@
 import { requireArchiveOnlyScript, resolveActingUserId } from "../src/archive-mode.js";
 import { createChatHistory } from "../src/bot/chat-history.js";
-import { refillBlankArchiveLinks } from "../src/cli/history-refill-links.js";
+import { refillBlankArchiveLinks, refillLinksDelayMs } from "../src/cli/history-refill-links.js";
 import { openChatCipher } from "../src/chat/identity.js";
 import { chatHttpFromLive } from "../src/chat/live-http.js";
 import { ChatService } from "../src/chat/service.js";
@@ -47,8 +47,10 @@ async function main(): Promise<void> {
   const service = new ChatService(chatHttpFromLive(client), cipher, store, {
     remoteKeyCachePath: env.chatRemoteKeysPath,
   });
+  const delayMs = refillLinksDelayMs();
   const result = await refillBlankArchiveLinks({
     history,
+    delayMs,
     listPage: (conversationId, paginationToken) =>
       service.listHistory({
         conversationId,
