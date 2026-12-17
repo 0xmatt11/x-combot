@@ -561,6 +561,11 @@ export interface EngineDeps {
   opsConfig?: OpsConfig;
   /** Message and command counters for the status file. */
   activity?: OpsActivity;
+  /**
+   * Record decrypted Chat and do not run commands, games, welcomes, LLM
+   * replies, or moderation. Startup sets this from ARCHIVE_ONLY.
+   */
+  archiveOnly?: boolean;
   /** Replaces the external backup program in tests. */
   backupRunner?: (command: string, timeoutMs: number) => Promise<BackupResult>;
   /** Called after !backup with success or failure. Used for operator alerts. */
@@ -709,6 +714,8 @@ export class ModerationEngine {
   private readonly seasons?: Seasons;
   /** Older-attachment catch-up. Default on. The poller calls it after live reads. */
   private readonly chatMediaBackfillEnabled: boolean;
+  /** Record history and do not command, welcome, moderate, or call the model. */
+  private readonly archiveOnly: boolean;
   private readonly mediaBackfillDecryptAttempts: number;
 
   constructor(
@@ -725,6 +732,7 @@ export class ModerationEngine {
       if (captured && id) captured.push(id);
     });
     this.chatHistory = createChatHistory(store.db, deps.chatHistory ?? {});
+    this.archiveOnly = deps.archiveOnly === true;
     this.chatMediaBackfillEnabled = deps.chatMediaBackfillEnabled !== false;
     this.mediaBackfillDecryptAttempts =
       deps.mediaBackfillDecryptAttempts ?? loadMediaBackfillDecryptAttempts();
@@ -776,6 +784,9 @@ export class ModerationEngine {
     command: string;
     messageId: string;
   }): Promise<{ messageIds: string[] }> {
+    if (this.archiveOnly) {
+      throw new Error("Archive-only mode does not run commands.");
+    }
     const conversationId = input.conversationId.trim();
     if (!isChatGroupId(conversationId)) {
       throw new Error("conversationId must be an encrypted Chat group id.");
@@ -835,6 +846,10 @@ export class ModerationEngine {
       if (!event.conversationId || this.chatMayAct(event.conversationId)) {
         this.recordChatHistory(event);
       }
+    }
+    if (this.archiveOnly) {
+      this.alreadyHandled(event);
+      return actions;
     }
     this.noteOpsActivity(event, nowMs);
 
@@ -1663,6 +1678,7 @@ export class ModerationEngine {
    * and the error is a Chat rate limit, so the stream does not treat it as a drop.
    */
   async holdLlmForChatLimit(event: DmEvent, error: unknown, nowMs = Date.now()): Promise<boolean> {
+    if (this.archiveOnly) return false;
     if (!event.conversationId || !event.senderId) return false;
     if (!isRecoverableChatError(error)) return false;
     const settings = this.conversationConfig(event.conversationId);
@@ -1683,6 +1699,7 @@ export class ModerationEngine {
    * Returns how many jobs finished (answered or given up).
    */
   async drainLlmRetries(nowMs = Date.now()): Promise<number> {
+    if (this.archiveOnly) return 0;
     if (this.drainingLlmRetries) return 0;
     this.drainingLlmRetries = true;
     let finished = 0;

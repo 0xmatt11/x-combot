@@ -8,6 +8,10 @@ The bot runs as a systemd service under a dedicated account. The service starts 
 
 Bot state and the environment file live in the checkout and are never replaced by an update. They are not in git.
 
+## Archive-only
+
+`ARCHIVE_ONLY=true` is a second process for reading one account into its own SQLite file. Do not set it on the service that posts in groups. That process does not send, delete, upload, register a Chat key, or open the Telegram panel. It does keep the full transcript and every decrypted attachment. `CHAT_MEDIA_DIR` chooses the directory. A file X no longer serves (HTTP 404 or 410) is marked failed. An attachment with no `media_hash_key` is marked `no_hash` and is not downloaded. `npm run oauth -- --readonly` asks only for read scopes.
+
 ## Updates
 
 A timer outside the bot process checks the public GitHub branch over HTTPS every few minutes. Anyone can read the repo. Only the owner can push.

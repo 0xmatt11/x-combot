@@ -75,7 +75,9 @@ An app-only project bearer cannot read or send DMs. It is used only for Activity
 
 ## 2. Authorize @miladybot669
 
-`BOT_OWNER_ID` is the human owner. That id is always an admin. Do **not** run OAuth as the owner. `BOT_USER_ID` is the bot account's numeric id (optional; if unset, startup uses `GET /2/users/me`).
+`BOT_OWNER_ID` is the human owner. That id is always an admin. Do **not** run OAuth as the owner on the bot that posts in groups. `BOT_USER_ID` is optional; if unset, startup uses `GET /2/users/me` and the process acts as that authenticated account.
+
+`ARCHIVE_ONLY=true` is a separate process, not this posting bot. It may sign in as the owner. Leave `BOT_USER_ID` unset. Startup logs `Archive-only mode: X writes are blocked.` Every non-GET X call throws before the network, except `POST /2/oauth2/token`. `requestBytes` stays GET. Commands, games, welcomes, welcome catch-up, LLM replies, moderation, the owner back-online DM, release notes, ops digests, and the private operator menu are not started. History recording, `engine.backfillChatHistory`, chat media backfill, and conversation discovery keep running. The archive keeps every attachment from the full history: photos, GIFs (including `.gifv`), video (mp4, webm, mov), voice and other audio, files, and SVG (stored as an image). Files go under `CHAT_MEDIA_DIR` or `chat-media` next to the database. Each `chat_history_media` row links the message to the path, type, size, X `media_hash_key`, and SHA-256 of the plaintext. `CHAT_MEDIA_BACKUP_MAX_BYTES` and history retention caps are ignored. A legacy attachment with no hash is `no_hash` and cannot be downloaded. X answering 404 or 410 (gone or expired) is `failed` and is not retried. `npm run oauth -- --readonly` requests `dm.read tweet.read users.read offline.access`. `npm run chat:register` and `npm run chat:rotate` refuse to run. Unlock an existing Chat identity with `CHAT_PIN` instead of registering a new key. This switch is not a chat command and is not listed in `!help`.
 
 ```bash
 npm run oauth
@@ -1032,7 +1034,9 @@ Questions are also searched locally (keyword, `@sender`, and today / yesterday /
 | `REDIRECT_URI` | Callback. Default `http://127.0.0.1:3000/callback` |
 | `ACCESS_TOKEN`, `REFRESH_TOKEN` | Optional paste. Prefer `data/tokens.json` from `npm run oauth` |
 | `BOT_OWNER_ID` | Required. Human owner. Always an admin |
-| `BOT_USER_ID` | Optional. Must match the token when set |
+| `BOT_USER_ID` | Optional. Must match the token when set. Unset uses `GET /2/users/me` |
+| `ARCHIVE_ONLY` | Separate read-only archive. Unset or false on the posting bot. See [Authorize](#2-authorize-miladybot669) |
+| `CHAT_MEDIA_DIR` | Decrypted attachment directory. Unset uses `chat-media` next to the database |
 | `ADMIN_IDS` | Comma-separated numeric ids. Admins in every conversation |
 | `CHAT_LISTEN` | `all`, `allowlist`, or `off`. Unset follows the table in [Which groups](#which-groups) |
 | `CHAT_CONVERSATION_IDS` | Allowlist of `g…` ids. Empty plus a Chat identity means every encrypted group |

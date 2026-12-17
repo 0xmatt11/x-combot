@@ -128,6 +128,8 @@ export interface MediaBackfillCounts {
   saved: number;
   pending: number;
   failed: number;
+  /** Over the configured size cap. Not used when archive-only keeps every file. */
+  skipped: number;
   noHash: number;
   unavailable: number;
 }
@@ -278,6 +280,7 @@ export function ensureChatHistorySchema(db: Database.Database): { fts: boolean }
   ensureColumn(db, "chat_history_media", "declared_bytes", "INTEGER");
   ensureColumn(db, "chat_history_media", "message_ts", "TEXT");
   ensureColumn(db, "chat_history_media", "encoded_event", "TEXT");
+  ensureColumn(db, "chat_history_media", "content_sha256", "TEXT");
   // Rows written before this column existed are finished files.
   ensureColumn(db, "chat_history_media", "status", "TEXT NOT NULL DEFAULT 'saved'");
   ensureColumn(db, "chat_media_backfill", "undecrypted_attempts", "INTEGER NOT NULL DEFAULT 0");
@@ -946,6 +949,7 @@ export class ChatHistory {
       saved: 0,
       pending: 0,
       failed: 0,
+      skipped: 0,
       noHash: 0,
       unavailable: 0,
     };
@@ -964,6 +968,7 @@ export class ChatHistory {
       if (row.status === "saved") counts.saved = row.n;
       else if (row.status === "pending") counts.pending = row.n;
       else if (row.status === "failed") counts.failed = row.n;
+      else if (row.status === "skipped") counts.skipped = row.n;
       else if (row.status === "no_hash") counts.noHash = row.n;
       else if (row.status === "unavailable") counts.unavailable = row.n;
     }
@@ -1090,7 +1095,7 @@ export class ChatHistory {
     conversationId: string,
     messageId: string,
     ordinal: number,
-  ): "saved" | "pending" | "failed" | "no_hash" | "unavailable" | "none" {
+  ): "saved" | "pending" | "failed" | "skipped" | "no_hash" | "unavailable" | "none" {
     if (!this.enabled || !mediaTable(this.db)) return "none";
     const row = this.db
       .prepare(
@@ -1100,6 +1105,7 @@ export class ChatHistory {
       .get(conversationId, messageId, ordinal) as { path?: string | null; status?: string | null } | undefined;
     if (!row) return "none";
     if (row.status === "failed") return "failed";
+    if (row.status === "skipped") return "skipped";
     if (row.status === "no_hash") return "no_hash";
     if (row.status === "unavailable") return "unavailable";
     if (row.path && row.path.trim()) return "saved";
@@ -1203,16 +1209,33 @@ export class ChatHistory {
       );
   }
 
+  /**
+   * Over the size cap. A restart does not pick it up.
+   * Archive-only mode does not use a cap, so this status stays at zero there.
+   */
+  markMediaSkipped(conversationId: string, messageId: string, ordinal: number): void {
+    this.markMediaStatus(conversationId, messageId, ordinal, "skipped");
+  }
+
   /** A download that will not succeed later. A restart does not pick it up. */
   markMediaFailed(conversationId: string, messageId: string, ordinal: number): void {
+    this.markMediaStatus(conversationId, messageId, ordinal, "failed");
+  }
+
+  private markMediaStatus(
+    conversationId: string,
+    messageId: string,
+    ordinal: number,
+    status: "failed" | "skipped",
+  ): void {
     if (!this.enabled || !mediaTable(this.db)) return;
     this.db
       .prepare(
         `UPDATE chat_history_media
-         SET status = 'failed'
+         SET status = ?
          WHERE conversation_id = ? AND message_id = ? AND ordinal = ? AND status = 'pending'`,
       )
-      .run(conversationId, messageId, ordinal);
+      .run(status, conversationId, messageId, ordinal);
   }
 
   /** Paths saved for one message, in attachment order. */
@@ -1242,6 +1265,8 @@ export class ChatHistory {
     kind: string;
     path: string;
     bytes?: number;
+    /** SHA-256 of the plaintext file. The X download key stays in `media_hash_key`. */
+    contentSha256?: string;
   }): void {
     if (!this.enabled) return;
     ensureChatHistorySchema(this.db);
@@ -1250,11 +1275,13 @@ export class ChatHistory {
     this.db
       .prepare(
         `INSERT INTO chat_history_media (
-           conversation_id, message_id, ordinal, media_hash_key, kind, path, bytes, status, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'saved', ?)
+           conversation_id, message_id, ordinal, media_hash_key, kind, path, bytes,
+           content_sha256, status, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'saved', ?)
          ON CONFLICT(conversation_id, message_id, ordinal) DO UPDATE SET
            path = excluded.path,
            bytes = excluded.bytes,
+           content_sha256 = COALESCE(excluded.content_sha256, chat_history_media.content_sha256),
            status = 'saved',
            media_hash_key = COALESCE(chat_history_media.media_hash_key, excluded.media_hash_key),
            kind = excluded.kind
@@ -1268,6 +1295,7 @@ export class ChatHistory {
         input.kind,
         pathText,
         input.bytes ?? null,
+        input.contentSha256?.trim() || null,
         new Date().toISOString(),
       );
   }
