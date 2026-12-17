@@ -41,6 +41,11 @@ function optional(name: string): string | undefined {
   return value ? value : undefined;
 }
 
+function resolveOptionalDir(name: string): string | undefined {
+  const value = optional(name);
+  return value ? path.resolve(value) : undefined;
+}
+
 function optionalBool(name: string): boolean | undefined {
   const value = optional(name);
   if (!value) return undefined;
@@ -326,6 +331,12 @@ export interface Env {
   botOwnerId: string;
   adminIds: string[];
   botUserId?: string;
+  /**
+   * Read-only archive process. Refuses every X write except the OAuth token
+   * refresh, and does not run commands, games, welcomes, LLM replies,
+   * moderation, announcements, digests, or Telegram.
+   */
+  archiveOnly: boolean;
   configPath: string;
   databasePath: string;
   tokenPath: string;
@@ -386,6 +397,11 @@ export interface Env {
    * Larger files are skipped.
    */
   chatMediaBackupMaxBytes?: number;
+  /**
+   * Directory for decrypted Chat attachments. Unset uses `chat-media` next to
+   * the SQLite file. ARCHIVE_ONLY keeps every attachment here, with no size cap.
+   */
+  chatMediaDir?: string;
   /**
    * Re-read older messages that have a media marker and no saved file.
    * Default on. Does nothing when chat history or media backup is off.
@@ -549,6 +565,7 @@ export function loadEnv(requireOwner = true): Env {
     botOwnerId,
     adminIds: csv("ADMIN_IDS"),
     botUserId: optional("BOT_USER_ID"),
+    archiveOnly: optionalBool("ARCHIVE_ONLY") ?? false,
     configPath: path.resolve(optional("CONFIG_PATH") ?? "config/default.yaml"),
     databasePath: path.resolve(optional("DATABASE_PATH") ?? "data/bot.sqlite"),
     tokenPath: path.resolve(optional("TOKEN_PATH") ?? "data/tokens.json"),
@@ -582,6 +599,7 @@ export function loadEnv(requireOwner = true): Env {
     chatHistoryIncludeDeleted: optionalBool("CHAT_HISTORY_INCLUDE_DELETED") ?? true,
     chatMediaBackupEnabled: optionalBool("CHAT_MEDIA_BACKUP_ENABLED") ?? true,
     chatMediaBackupMaxBytes: optionalPositiveInt("CHAT_MEDIA_BACKUP_MAX_BYTES"),
+    chatMediaDir: resolveOptionalDir("CHAT_MEDIA_DIR"),
     chatMediaBackfillEnabled: optionalBool("CHAT_MEDIA_BACKFILL_ENABLED") ?? true,
     chatPin: optional("CHAT_PIN"),
     chatPollIntervalMs: chatPollRaw ? Number(chatPollRaw) : undefined,

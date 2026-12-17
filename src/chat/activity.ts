@@ -32,18 +32,19 @@ export function resolveActivitySettings(env: Env, defaults: DefaultsConfig): Act
     webhook_path: "/webhook",
   };
   const transport = env.activityTransport ?? yaml.transport;
-    let webhookPath = env.activityWebhookPath ?? yaml.webhook_path;
-    if (!webhookPath.startsWith("/")) webhookPath = `/${webhookPath}`;
-    return {
-      enabled: env.activityEnabled ?? yaml.enabled,
-      transport,
-      subscribe: env.activitySubscribe ?? yaml.subscribe,
-      pollIntervalMs: yaml.poll_interval_ms,
-      webhookPort: env.activityWebhookPort ?? yaml.webhook_port,
-      webhookPath,
-      bearerToken: env.activityBearerToken,
-      webhookPublicUrl: env.activityWebhookUrl,
-    };
+  let webhookPath = env.activityWebhookPath ?? yaml.webhook_path;
+  if (!webhookPath.startsWith("/")) webhookPath = `/${webhookPath}`;
+  const subscribe = env.activitySubscribe ?? yaml.subscribe;
+  return {
+    enabled: env.activityEnabled ?? yaml.enabled,
+    transport,
+    subscribe: env.archiveOnly ? false : subscribe,
+    pollIntervalMs: yaml.poll_interval_ms,
+    webhookPort: env.activityWebhookPort ?? yaml.webhook_port,
+    webhookPath,
+    bearerToken: env.activityBearerToken,
+    webhookPublicUrl: env.activityWebhookUrl,
+  };
 }
 
 export interface ParsedActivityChat {

@@ -1,3 +1,4 @@
+import { refuseArchiveOnlyScript } from "../src/archive-mode.js";
 import { loadEnv } from "../src/env.js";
 import { isChatGroupId } from "../src/chat/ids.js";
 import { openChatCipher } from "../src/chat/identity.js";
@@ -11,6 +12,7 @@ import { LiveXClient, loadTokensFromDisk } from "../src/x/live-client.js";
  * whose public key we can fetch. Aborts without posting if any member key is missing.
  */
 async function main(): Promise<void> {
+  refuseArchiveOnlyScript("chat:rotate");
   const args = process.argv.slice(2).filter((arg) => arg !== "--confirm" && arg !== "--force");
   const confirm = process.argv.includes("--confirm");
   const force = process.argv.includes("--force");
