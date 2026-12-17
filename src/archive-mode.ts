@@ -56,6 +56,12 @@ export function refuseArchiveOnlyScript(script: "chat:register" | "chat:rotate")
   );
 }
 
+/** The link refill writes stored text and only runs on an archive-only process. */
+export function requireArchiveOnlyScript(script: string): void {
+  if (archiveOnlyEnabled()) return;
+  throw new Error(`${script} only runs when ARCHIVE_ONLY=true.`);
+}
+
 export interface ArchiveRuntime {
   archiveOnly: boolean;
   /** Create chat.received. Forced off in archive-only mode. */

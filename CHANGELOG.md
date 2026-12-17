@@ -18,6 +18,7 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 
 ### Internal
 
+- `ARCHIVE_ONLY=true` stores a shared post, link, or card URL in the message text when the caption is empty or does not already include it. A post is `https://x.com/i/status/<id>`. `ARCHIVE_ONLY=true npm run history:refill-links` fills existing blank rows in place.
 - `ARCHIVE_ONLY=true` is a separate read-only build and is not for the posting bot. It blocks every X write except the OAuth token refresh, skips commands, games, welcomes, LLM replies, moderation, announcements, digests, and Telegram, and keeps the full Chat transcript plus every attachment (photo, GIF, video, audio, file, SVG) under `CHAT_MEDIA_DIR`. Rows store path, type, size, the X media hash, and a SHA-256 of the file. A missing hash or an expired X media object is recorded and not retried. `!help` does not list this switch.
 - That interval is stored in the bot database. A restart and an automatic update keep it. A value saved from the menu is the interval that runs, including when `CHAT_POLL_INTERVAL_MS` is set. With no saved value, that variable still wins over `activity.poll_interval_ms`. The menu accepts 30 seconds through 15 minutes. The screen and the confirmation say which interval will run.
 - Tapping a welcome-check time confirms that choice again when the screen text is unchanged.

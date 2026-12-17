@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type Database from "better-sqlite3";
+import { mergeArchiveStoredText, textWithArchiveAttachments } from "./archive-links.js";
 import { unlinkStoredChatMedia } from "../chat/media-backup.js";
 import { log } from "../log.js";
 import type { ChatTurn } from "../llm/context.js";
@@ -64,6 +65,11 @@ export interface ChatHistoryOptions {
   includeDeleted?: boolean;
   /** Tests use this to exercise the LIKE search when FTS5 is compiled in. */
   forceLike?: boolean;
+  /**
+   * Archive-only. Copy shared-post, link, and card URLs into stored text.
+   * Unset leaves the caption exactly as X sent it.
+   */
+  archiveLinks?: boolean;
 }
 
 export interface ChatHistoryMessageRow {
@@ -329,6 +335,7 @@ export class ChatHistory {
   private readonly maxMessages: number;
   private readonly maxDays: number;
   private readonly fts: boolean;
+  private readonly archiveLinks: boolean;
   private readonly db: Database.Database;
 
   constructor(db: Database.Database, options: ChatHistoryOptions = {}) {
@@ -337,6 +344,7 @@ export class ChatHistory {
     this.includeDeleted = options.includeDeleted !== false;
     this.maxMessages = normalizeCap(options.maxMessages ?? DEFAULT_CHAT_HISTORY_MAX_MESSAGES);
     this.maxDays = normalizeCap(options.maxDays ?? DEFAULT_CHAT_HISTORY_MAX_DAYS);
+    this.archiveLinks = options.archiveLinks === true;
     const ftsReady = this.enabled
       ? ensureChatHistorySchema(db).fts
       : schemaReady.has(db) && ftsPresent(db);
@@ -360,7 +368,8 @@ export class ChatHistory {
       return { messages: 0, membership };
     }
     if (event.eventType !== "MessageCreate") return empty;
-    const inserted = this.appendMessage(event, senderLabel);
+    const recorded = this.archiveLinks ? withArchiveLinkText(event) : event;
+    const inserted = this.appendMessage(recorded, senderLabel);
     this.ensureBackfill(event.conversationId);
     return { messages: inserted ? 1 : 0, membership: 0 };
   }
@@ -1574,7 +1583,7 @@ export class ChatHistory {
     ) {
       sequenceId = incoming.rawSequenceId;
     }
-    let text = existing.text;
+    let text = this.archiveLinks ? mergeArchiveStoredText(existing.text, incoming.text) : existing.text;
     let original = existing.original_text;
     if (existing.edited && !original && incoming.text && incoming.text !== existing.text) {
       original = incoming.text;
@@ -1611,7 +1620,53 @@ export class ChatHistory {
         incoming.media,
         existing.id,
       );
+    if (text !== existing.text) {
+      this.reindexFts(
+        existing.id,
+        text,
+        original ? `${original}\n${text}` : text,
+        label,
+      );
+    }
     this.applyTombstone(incoming.conversationId, existing.id, incoming.keys);
+  }
+
+  /**
+   * Fill attachment URLs into an existing row. Does not insert a new message.
+   * Returns true when the stored text changed.
+   */
+  fillArchiveAttachmentText(event: DmEvent, options?: { blankOnly?: boolean }): boolean {
+    if (!this.enabled || event.eventType !== "MessageCreate" || !event.conversationId || !event.id) {
+      return false;
+    }
+    const row = this.findRow(event.conversationId, aliasKeys(event));
+    if (!row) return false;
+    if (options?.blankOnly && row.text.trim()) return false;
+    const base = row.text.trim() ? row.text : (event.text ?? "");
+    const next = textWithArchiveAttachments(base, event.linkSignals);
+    if (next === row.text) return false;
+    this.db.prepare("UPDATE chat_history_messages SET text = ? WHERE id = ?").run(next, row.id);
+    this.reindexFts(
+      row.id,
+      next,
+      row.original_text ? `${row.original_text}\n${next}` : next,
+      row.sender_label,
+    );
+    return true;
+  }
+
+  /** Conversations that still have a message with blank text. */
+  listBlankTextConversationIds(): string[] {
+    if (!this.enabled) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT conversation_id
+         FROM chat_history_messages
+         WHERE trim(text) = ''
+         ORDER BY conversation_id`,
+      )
+      .all() as { conversation_id: string }[];
+    return rows.map((row) => row.conversation_id);
   }
 
   private applyEdit(event: DmEvent): void {
@@ -2138,6 +2193,12 @@ function millisOf(value: string | undefined): number | null {
 function labelOf(user: XUser | undefined, userId?: string, explicit?: string): string {
   if (explicit && explicit !== "someone") return explicit;
   return displayName(user, userId);
+}
+
+function withArchiveLinkText(event: DmEvent): DmEvent {
+  const text = textWithArchiveAttachments(event.text, event.linkSignals);
+  if (text === (event.text ?? "")) return event;
+  return { ...event, text };
 }
 
 function aliasKeys(event: DmEvent): string[] {
