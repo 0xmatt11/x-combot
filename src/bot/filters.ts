@@ -1,5 +1,7 @@
 import type { FilterRule } from "../types.js";
 
+const regexCache = new Map<string, RegExp | null>();
+
 export interface FilterMatch {
   rule: FilterRule;
   matched: string;
@@ -39,7 +41,18 @@ function matchRule(text: string, rule: FilterRule): string | undefined {
       if (rule.case_insensitive && !flags.includes("i")) {
         flags += "i";
       }
-      const regex = new RegExp(source, flags);
+      const cacheKey = `${flags}\n${source}`;
+      let regex = regexCache.get(cacheKey);
+      if (regex === undefined) {
+        try {
+          regex = new RegExp(source, flags);
+        } catch {
+          regex = null;
+        }
+        if (regexCache.size >= 200) regexCache.clear();
+        regexCache.set(cacheKey, regex);
+      }
+      if (!regex) return undefined;
       const match = text.match(regex);
       return match ? match[0] : undefined;
     } catch {

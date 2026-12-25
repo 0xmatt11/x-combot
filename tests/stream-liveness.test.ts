@@ -295,4 +295,42 @@ describe("activity stream read queue", () => {
     await done;
     expect(handlers).toBe(2);
   });
+
+  it("finishes queued events after the reader is aborted", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chunks = [
+      new TextEncoder().encode('{"n":1}\n'),
+      new TextEncoder().encode('{"n":2}\n'),
+    ];
+    let pulls = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const next = chunks[pulls];
+        pulls += 1;
+        if (!next) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(next);
+      },
+    });
+    const seen: number[] = [];
+    const abort = new AbortController();
+    const done = readActivityBody(
+      stream,
+      async (event) => {
+        seen.push((event as { n: number }).n);
+        if (seen.length === 1) await gate;
+      },
+      { signal: abort.signal },
+    );
+    await vi.waitFor(() => expect(seen).toEqual([1]));
+    abort.abort();
+    release();
+    await done;
+    expect(seen).toEqual([1, 2]);
+  });
 });

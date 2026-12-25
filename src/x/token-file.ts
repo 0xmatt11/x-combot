@@ -40,12 +40,18 @@ export function diskTokenSupersedes(disk: TokenSet | undefined, memory: TokenSet
 
 export function loadTokensFromDisk(tokenPath: string): TokenSet | undefined {
   if (!fs.existsSync(tokenPath)) return undefined;
-  const raw = JSON.parse(fs.readFileSync(tokenPath, "utf8")) as {
+  let raw: {
     access_token?: string;
     refresh_token?: string;
     expires_at_ms?: number;
     bot_user_id?: string;
   };
+  try {
+    raw = JSON.parse(fs.readFileSync(tokenPath, "utf8")) as typeof raw;
+  } catch (error) {
+    log.warn(`Could not read ${tokenPath}; ignoring the token file.`, error);
+    return undefined;
+  }
   if (!raw.access_token) return undefined;
   return {
     accessToken: raw.access_token,

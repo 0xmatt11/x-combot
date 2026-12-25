@@ -414,6 +414,7 @@ export interface Env {
   activityBearerToken?: string;
   activityWebhookPort?: number;
   activityWebhookPath?: string;
+  activityWebhookHost?: string;
   /** Public HTTPS URL registered with X. The local server must be reachable there. */
   activityWebhookUrl?: string;
   /** Overrides `boobs.enabled` in YAML when set. */
@@ -597,6 +598,7 @@ export function loadEnv(requireOwner = true): Env {
     activityBearerToken: optional("ACTIVITY_BEARER_TOKEN"),
     activityWebhookPort: optionalNumber("ACTIVITY_WEBHOOK_PORT"),
     activityWebhookPath: optional("ACTIVITY_WEBHOOK_PATH"),
+    activityWebhookHost: optional("ACTIVITY_WEBHOOK_HOST"),
     activityWebhookUrl: optional("ACTIVITY_WEBHOOK_URL"),
     boobsEnabled: optionalBool("BOOBS_ENABLED"),
     boobsVision: optionalBool("BOOBS_VISION"),

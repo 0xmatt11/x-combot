@@ -1,4 +1,6 @@
+import fs from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import path from "node:path";
 import { log } from "../log.js";
 import { crcResponseToken, verifyWebhookSignature } from "./activity.js";
 
@@ -8,6 +10,10 @@ export interface ActivityWebhookOptions {
   port: number;
   path: string;
   clientSecret: string;
+  /** Defaults to loopback. Set ACTIVITY_WEBHOOK_HOST when a proxy on another interface must reach it. */
+  host?: string;
+  /** Raw bodies written here before the 200, and replayed if handling did not finish. */
+  spoolDir?: string;
   onEvent: (body: unknown) => Promise<void>;
 }
 
@@ -33,10 +39,14 @@ export function startActivityWebhook(options: ActivityWebhookOptions): Promise<A
 
   return new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(options.port, () => {
+    const host = options.host?.trim() || "127.0.0.1";
+    server.listen(options.port, host, () => {
       const address = server.address();
       const port = typeof address === "object" && address ? address.port : options.port;
-      log.info(`Activity webhook listening on port ${port}${options.path}`);
+      log.info(`Activity webhook listening on ${host}:${port}${options.path}`);
+      void replayWebhookSpool(options).catch((error: unknown) => {
+        log.error("Activity webhook spool replay failed", error);
+      });
       resolve({
         port,
         close() {
@@ -101,12 +111,37 @@ async function handleWebhookRequest(
     return;
   }
 
+  const spoolFile = options.spoolDir ? writeWebhookSpool(options.spoolDir, raw) : undefined;
   res.writeHead(200);
   res.end();
   try {
     await options.onEvent(parsed);
+    if (spoolFile) fs.unlinkSync(spoolFile);
   } catch (error) {
     log.error("Activity webhook event failed", error);
+  }
+}
+
+function writeWebhookSpool(dir: string, raw: Buffer): string {
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${Date.now()}-${Math.random().toString(16).slice(2)}.json`);
+  fs.writeFileSync(file, raw, { mode: 0o600 });
+  return file;
+}
+
+async function replayWebhookSpool(options: ActivityWebhookOptions): Promise<void> {
+  const dir = options.spoolDir;
+  if (!dir || !fs.existsSync(dir)) return;
+  const names = fs.readdirSync(dir).filter((name) => name.endsWith(".json")).sort();
+  for (const name of names) {
+    const file = path.join(dir, name);
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+      await options.onEvent(parsed);
+      fs.unlinkSync(file);
+    } catch (error) {
+      log.error("Activity webhook spool event failed", error);
+    }
   }
 }
 

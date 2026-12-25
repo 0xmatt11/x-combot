@@ -50,7 +50,7 @@ export function rawEventsAfterWatermark(
     let reached = false;
     for (const raw of page.data ?? []) {
       if (!raw.id) continue;
-      if (stopAt && raw.id === stopAt) {
+      if (stopAt && (raw.id === stopAt || raw.sequence_id === stopAt)) {
         reached = true;
         break;
       }

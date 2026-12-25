@@ -42,24 +42,27 @@ function readNextRequest(stateDir: string, consume: boolean): UpdateRequest | un
   const dir = requestsDir(stateDir);
   if (!fs.existsSync(dir)) return undefined;
   const names = fs.readdirSync(dir).filter((name) => name.endsWith(".json")).sort();
-  const name = names[0];
-  if (!name) return undefined;
-  const file = path.join(dir, name);
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as UpdateRequest;
-    if (consume) fs.unlinkSync(file);
-    if (raw.action !== "update-now" && raw.action !== "rollback") return undefined;
-    return raw;
-  } catch {
-    if (consume) {
-      try {
-        fs.unlinkSync(file);
-      } catch {
-        // Ignore a half-written file.
+  for (const name of names) {
+    const file = path.join(dir, name);
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, "utf8")) as UpdateRequest;
+      if (raw.action !== "update-now" && raw.action !== "rollback") {
+        if (consume) fs.unlinkSync(file);
+        continue;
+      }
+      if (consume) fs.unlinkSync(file);
+      return raw;
+    } catch {
+      if (consume) {
+        try {
+          fs.unlinkSync(file);
+        } catch {
+          // Ignore a half-written file.
+        }
       }
     }
-    return undefined;
   }
+  return undefined;
 }
 
 export function requestToTrigger(request: UpdateRequest): UpdateTrigger {

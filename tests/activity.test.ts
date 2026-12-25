@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModerationEngine } from "../src/bot/engine.js";
 import type { LlmClient } from "../src/llm/client.js";
@@ -267,6 +270,69 @@ describe("Activity intake", () => {
     const other = envelope({ conversation_id: "g999" });
     await intake.handle(other);
     expect(cipher.texts).toEqual(["someone CHAT_HELP_OK"]);
+  });
+
+  it("seeds the Activity watermark only after the handler succeeds", async () => {
+    const store = new Store(":memory:");
+    stores.push(store);
+    store.authorizeChat(GROUP);
+    const cipher = new FakeCipher();
+    cipher.events.set("b64-help", {
+      type: "message",
+      sequenceId: "55",
+      senderId: "alice-1",
+      content: { contentType: "text", text: "!help" },
+    });
+    const service = new ChatService(new FakeHttp(), cipher, store);
+    const seen: Array<string | undefined> = [];
+    const retries: string[] = [];
+    const engine = {
+      processEvent: async () => {
+        throw new Error("handler failed");
+      },
+      holdLlmForChatLimit: async () => false,
+    } as unknown as ModerationEngine;
+    const intake = new ChatActivityIntake(
+      service,
+      engine,
+      chatListenPolicy({ allowIds: [GROUP] }),
+      (_id, eventId) => {
+        seen.push(eventId);
+      },
+      (_id, event) => {
+        retries.push(event.id);
+      },
+    );
+    await expect(intake.handle(envelope())).rejects.toThrow(/handler failed/);
+    expect(seen).toEqual([]);
+    expect(retries).toEqual(["evt-2"]);
+  });
+
+  it("stores a snowflake watermark when Activity delivers a UUID id", async () => {
+    const store = new Store(":memory:");
+    stores.push(store);
+    store.authorizeChat(GROUP);
+    const cipher = new FakeCipher();
+    cipher.events.set("b64-help", {
+      type: "message",
+      sequenceId: "55",
+      senderId: "alice-1",
+      content: { contentType: "text", text: "!help" },
+    });
+    const service = new ChatService(new FakeHttp(), cipher, store);
+    const dm = new MockXClient({ id: "bot-1", username: "miladybot" });
+    const engine = new ModerationEngine(store, new RoutedXClient(dm, service), runtime());
+    const seen: Array<string | undefined> = [];
+    const intake = new ChatActivityIntake(
+      service,
+      engine,
+      chatListenPolicy({ allowIds: [GROUP] }),
+      (_id, eventId) => {
+        seen.push(eventId);
+      },
+    );
+    await intake.handle(envelope({ id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" }));
+    expect(seen).toEqual(["55"]);
   });
 
   it("records a chat.sent sequence and does not run the echoed command", async () => {
@@ -636,6 +702,53 @@ describe("Activity webhook", () => {
       await vi.waitFor(() => expect(received).toHaveLength(1));
     } finally {
       await webhook.close();
+    }
+  });
+
+  it("replays a spooled webhook body after a handler failure", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "x-combot-webhook-"));
+    const received: unknown[] = [];
+    let fail = true;
+    const first = await startActivityWebhook({
+      port: 0,
+      path: "/webhook",
+      clientSecret: "secret",
+      spoolDir: dir,
+      onEvent: async () => {
+        throw new Error("handler failed");
+      },
+    });
+    try {
+      const payload = JSON.stringify(envelope());
+      const ok = await fetch(`http://127.0.0.1:${first.port}/webhook`, {
+        method: "POST",
+        headers: { "x-twitter-webhooks-signature-oauth2": signWebhookBody(payload, "secret") },
+        body: payload,
+      });
+      expect(ok.status).toBe(200);
+      await vi.waitFor(() => expect(fs.readdirSync(dir).some((name) => name.endsWith(".json"))).toBe(true));
+    } finally {
+      await first.close();
+    }
+
+    const second = await startActivityWebhook({
+      port: 0,
+      path: "/webhook",
+      clientSecret: "secret",
+      spoolDir: dir,
+      onEvent: async (body) => {
+        if (fail) {
+          fail = false;
+        }
+        received.push(body);
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(received).toHaveLength(1));
+      expect(fs.readdirSync(dir).filter((name) => name.endsWith(".json"))).toEqual([]);
+    } finally {
+      await second.close();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

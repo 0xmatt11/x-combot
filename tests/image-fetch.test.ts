@@ -16,7 +16,7 @@ function jpeg(bytes: Uint8Array, init?: { status?: number; headers?: Record<stri
 
 describe("image fetch destination checks", () => {
   it("blocks loopback, private, and link-local addresses", () => {
-    for (const address of ["127.0.0.1", "10.1.2.3", "192.168.1.9", "172.16.0.4", "169.254.1.1", "0.0.0.0", "::1", "fe80::1", "fd00::1", "::ffff:127.0.0.1"]) {
+    for (const address of ["127.0.0.1", "10.1.2.3", "192.168.1.9", "172.16.0.4", "169.254.1.1", "100.64.0.1", "0.0.0.0", "::1", "fe80::1", "fd00::1", "::ffff:127.0.0.1"]) {
       expect(isBlockedAddress(address), address).toBe(true);
     }
     expect(isBlockedAddress("203.0.113.10")).toBe(false);

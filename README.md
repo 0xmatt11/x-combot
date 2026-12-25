@@ -182,7 +182,7 @@ A decrypted group change with members removed posts `@{username} has left` in th
 
 ### Authorizing a new encrypted group
 
-Seeing a group is not the same as moderating it. On a new encrypted Chat group the bot still seeds `chat_events:<id>` so older messages are not replayed, and Activity push plus the catch-up poll keep running. It does not welcome, announce leaves, run bang commands, call the LLM, post media banks, apply filters or flood mutes, or award XP in that chat until the owner authorizes it. Other people's messages, and the owner's messages other than `!auth`, get no reply.
+Seeing a group is not the same as moderating it. On a new encrypted Chat group the bot still seeds `chat_events:<id>` so older messages are not replayed. Activity push still arrives, and the catch-up poll reads that group at most once a minute so `!auth` can land when Activity is off. It does not welcome, announce leaves, run bang commands, call the LLM, post media banks, apply filters or flood mutes, or award XP in that chat until the owner authorizes it. Decrypted history and media backup also wait for `!auth`. Other people's messages, and the owner's messages other than `!auth`, get no reply.
 
 Send `!auth` from the account whose numeric id is `BOT_OWNER_ID` (Matt). The text is case-insensitive and may have surrounding whitespace (`!AUTH`, `  !auth  `). `!auth please` and `/auth` do not count. `ADMIN_IDS` and users added with `!admin add` cannot authorize a group, and the bot does not answer them. After a successful `!auth`, the bot confirms in that chat and moderates it like any other group. The id is stored in SQLite `chat_authorizations` and survives restarts. The `!auth` bang is deleted after 15 minutes when the API allows. The confirmation stays in the chat. The SQLite row is the audit that the group was authorized.
 
@@ -267,6 +267,8 @@ ACTIVITY_WEBHOOK_PORT=8080
 ACTIVITY_WEBHOOK_PATH=/webhook
 ACTIVITY_WEBHOOK_URL=https://your-domain.example/webhook
 ```
+
+The listener binds `127.0.0.1` by default. Set `ACTIVITY_WEBHOOK_HOST` only when a reverse proxy on another interface must reach it. A signed POST is written to a spool beside the database before the `200`, and unfinished bodies are replayed on the next start.
 
 `ACTIVITY_TRANSPORT=both` runs the stream and the webhook server. Register the public URL with the app-only bearer:
 
@@ -998,7 +1000,7 @@ Full history and summarize/analyze on a classic group DM are extra pay-per-use r
 
 ## Local Chat history
 
-Encrypted group plaintext is kept in the same SQLite file as the rest of the bot (`DATABASE_PATH`, default `data/bot.sqlite`). `CHAT_HISTORY_ENABLED` defaults to on. Set it to `false` and `!ask` goes back to reading X on each question.
+Encrypted group plaintext is kept in the same SQLite file as the rest of the bot (`DATABASE_PATH`, default `data/bot.sqlite`) after that group is authorized with `!auth`. `CHAT_HISTORY_ENABLED` defaults to on. Set it to `false` and `!ask` goes back to reading X on each question.
 
 The file is chmod `0600` at startup, including `bot.sqlite-wal` and `bot.sqlite-shm` when those exist. `data/` is gitignored. Message text is not written to `logs/bot.log`. Backfill logs the conversation id, page count, rows stored, and whether that chat is done.
 
@@ -1052,6 +1054,7 @@ Questions are also searched locally (keyword, `@sender`, and today / yesterday /
 | `ACTIVITY_SUBSCRIBE` | Create `chat.received` when missing. Default true |
 | `ACTIVITY_BEARER_TOKEN` | App-only bearer for list, stream, and `POST /2/webhooks` |
 | `ACTIVITY_WEBHOOK_PORT`, `ACTIVITY_WEBHOOK_PATH`, `ACTIVITY_WEBHOOK_URL` | Local listener and the public HTTPS URL |
+| `ACTIVITY_WEBHOOK_HOST` | Bind address. Default `127.0.0.1` |
 | `ACTIVITY_STREAM_BYTE_STALE_MS` | Reconnect when the Activity socket receives no bytes, keepalive included, for this long. Default 60000. `0` disables |
 | `ACTIVITY_STREAM_RECYCLE_MS` | Proactive HTTP/2 session recycle. Default 1800000. `0` disables |
 | `ACTIVITY_STREAM_MISS_GRACE_MS` | Polled messages younger than this are not treated as a missed stream. Default 15000 |

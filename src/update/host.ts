@@ -362,10 +362,29 @@ async function countBotProcesses(): Promise<number> {
   return result.stdout.split("\n").map((line) => line.trim()).filter(Boolean).length;
 }
 
+const HEALTH_LOG_TAIL_BYTES = 1_000_000;
+
 function readLogSince(file: string, sinceMs: number): string {
   if (!fs.existsSync(file)) return "";
-  const lines = fs.readFileSync(file, "utf8").split("\n");
-  return lines
+  const stat = fs.statSync(file);
+  if (!stat.isFile() || stat.size <= 0) return "";
+  const length = Math.min(stat.size, HEALTH_LOG_TAIL_BYTES);
+  const start = stat.size - length;
+  const fd = fs.openSync(file, "r");
+  let text = "";
+  try {
+    const buffer = Buffer.alloc(length);
+    const read = fs.readSync(fd, buffer, 0, length, start);
+    text = buffer.subarray(0, read).toString("utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (start > 0) {
+    const newline = text.indexOf("\n");
+    text = newline >= 0 ? text.slice(newline + 1) : "";
+  }
+  return text
+    .split("\n")
     .filter((line) => {
       const match = /^\[([^\]]+)\]/.exec(line);
       if (!match?.[1]) return false;

@@ -913,7 +913,7 @@ describe("Chat transport into the moderation engine", () => {
       meta: { conversation_key_events: ["key-old"] },
     });
     await poller.pollOnce();
-    expect(cipher.batches[0]).toEqual(["key-old"]);
+    expect(cipher.batches).toEqual([]);
     expect(store.getWatermark(`chat_events:${GROUP}`)).toBe("evt-1");
 
     http.pages.push({
@@ -924,7 +924,7 @@ describe("Chat transport into the moderation engine", () => {
       meta: { conversation_key_events: ["key-old"] },
     });
     await poller.pollOnce();
-    expect(cipher.batches[1]).toEqual(["key-old", "b64-dead"]);
+    expect(cipher.batches[0]).toEqual(["key-old", "b64-dead"]);
     expect(store.getWatermark(`chat_events:${GROUP}`)).toBe("evt-1");
     expect(cipher.texts).toEqual([]);
 
@@ -936,7 +936,7 @@ describe("Chat transport into the moderation engine", () => {
       ],
     });
     await poller.pollOnce();
-    expect(cipher.batches[2]).toEqual(["b64-help", "b64-dead"]);
+    expect(cipher.batches[1]).toEqual(["b64-help", "b64-dead"]);
     expect(cipher.texts).toEqual(["someone CHAT_HELP_OK"]);
     expect(store.getWatermark(`chat_events:${GROUP}`)).toBe("evt-1");
 
@@ -955,7 +955,7 @@ describe("Chat transport into the moderation engine", () => {
       meta: { conversation_key_events: ["key-old"] },
     });
     await poller.pollOnce();
-    expect(cipher.batches[3]?.[0]).toBe("key-old");
+    expect(cipher.batches[2]?.[0]).toBe("key-old");
     expect(store.getWatermark(`chat_events:${GROUP}`)).toBe("evt-2");
   });
 
@@ -1073,7 +1073,7 @@ describe("Chat transport into the moderation engine", () => {
     const { http, cipher, service } = setup();
     http.keyError = Object.assign(new Error("Rate limited"), { status: 429, retryAfterMs: 40 });
     http.pages.push({ data: [{ id: "evt-1", sender_id: "alice-1", encoded_event: "b64-old" }] });
-    await expect(service.pullNew(GROUP, undefined, 10)).rejects.toThrow(/Rate limited/);
+    await expect(service.pullNew(GROUP, "empty", 10)).rejects.toThrow(/Rate limited/);
     expect(cipher.signingKeySets).toBe(0);
     expect(http.keyGets).toEqual(["alice-1"]);
     const blocked = service.publicKeyHealth();
@@ -1083,12 +1083,12 @@ describe("Chat transport into the moderation engine", () => {
     expect(blocked.backoffMs).toBeLessThanOrEqual(40);
 
     http.pages.push({ data: [{ id: "evt-1", sender_id: "alice-1", encoded_event: "b64-old" }] });
-    await expect(service.pullNew(GROUP, undefined, 10)).rejects.toThrow(/backoff/);
+    await expect(service.pullNew(GROUP, "empty", 10)).rejects.toThrow(/backoff/);
     expect(http.keyGets).toEqual(["alice-1"]);
 
     await new Promise((resolve) => setTimeout(resolve, 50));
     http.pages.push({ data: [{ id: "evt-1", sender_id: "alice-1", encoded_event: "b64-old" }] });
-    await service.pullNew(GROUP, undefined, 10);
+    await service.pullNew(GROUP, "empty", 10);
     expect(cipher.signingKeySets).toBe(1);
     expect(http.keyGets).toEqual(["alice-1", "alice-1"]);
     const ready = service.publicKeyHealth();
@@ -1806,6 +1806,23 @@ describe("Chat group discovery", () => {
     await poller.pollOnce();
     expect(cipher.texts).toEqual(["someone CHAT_HELP_OK"]);
     expect(store.getWatermark("chat_events:g999")).toBe("evt-2");
+  });
+
+  it("keeps walking older Chat pages when the watermark is past the first catch-up window", async () => {
+    const { http, service, store } = setup();
+    store.setWatermark("chat_events:g999", "old");
+    const page = (id: string, next?: string): RawChatEventsPage => ({
+      data: [{ id, sender_id: "alice-1", encoded_event: "b64-help" }],
+      meta: next ? { next_token: next } : {},
+    });
+    http.pages.push(page("n1", "t1"), page("n2", "t2"), page("n3", "t3"), page("n4", "t4"), page("old"));
+    const first = await service.pullNew("g999", "old", 1);
+    expect(first.events).toEqual([]);
+    expect(http.gets).toBe(4);
+    http.pages.push(page("old"));
+    const second = await service.pullNew("g999", "old", 1);
+    expect(second.events.map((event) => event.id)).toEqual(["n4", "n3", "n2", "n1"]);
+    expect(http.gets).toBe(5);
   });
 });
 

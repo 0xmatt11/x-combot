@@ -156,6 +156,7 @@ describe("chat media backup", () => {
     const root = path.join(dir, "chat-media");
     const dbFile = path.join(dir, "bot.sqlite");
     const store = new Store(dbFile);
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     let downloads = 0;
     const backup = createChatMediaBackup({
@@ -237,6 +238,7 @@ describe("chat media backup", () => {
     warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     let downloads = 0;
     const backup = createChatMediaBackup({
@@ -274,6 +276,7 @@ describe("chat media backup", () => {
     warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     let clock = 1_000_000;
     const sleeps: number[] = [];
@@ -325,6 +328,7 @@ describe("chat media backup", () => {
     warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     let clock = 0;
     let calls = 0;
@@ -378,6 +382,7 @@ describe("chat media backup", () => {
     warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     let clock = 0;
     let ready = false;
@@ -434,6 +439,7 @@ describe("chat media backup", () => {
     expect(fs.existsSync(path.join(dir, "chat-media"))).toBe(false);
 
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     let clock = 0;
     let holdUntil = 4_000;
@@ -467,6 +473,7 @@ describe("chat media backup", () => {
     const dir = tempDir();
     const root = path.join(dir, "chat-media");
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     let release: (() => void) | undefined;
     const gate = new Promise<void>((resolve) => {
@@ -520,6 +527,7 @@ describe("chat media backup", () => {
     const dir = tempDir();
     const root = path.join(dir, "chat-media");
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db, { maxMessages: 1 });
     const absolute = chatMediaAbsolutePath(root, {
       conversationId: GROUP,
@@ -569,6 +577,7 @@ describe("chat media backup", () => {
     warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const client = new MockXClient();
     let downloads = 0;
     let release: (() => void) | undefined;
@@ -700,6 +709,7 @@ describe("older chat media backfill", () => {
     warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     const createdAt = "2026-09-23T12:00:00.000Z";
     history.observe(marker("old-pic", "media", createdAt));
@@ -763,6 +773,7 @@ describe("older chat media backfill", () => {
     warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     history.observe(marker("keep", "image", "2026-10-01T00:00:00.000Z"));
     history.observe(marker("gone", "video", "2026-10-02T00:00:00.000Z"));
@@ -829,6 +840,7 @@ describe("older chat media backfill", () => {
     warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     history.observe(marker("legacy", "image", "2026-11-01T00:00:00.000Z"));
     history.observe(marker("missing", "video", "2026-11-02T00:00:00.000Z"));
@@ -881,6 +893,7 @@ describe("older chat media backfill", () => {
     warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     history.observe(marker("first", "image", "2026-12-01T00:00:00.000Z"));
     history.observe(marker("second", "gif", "2026-12-02T00:00:00.000Z"));
@@ -960,6 +973,7 @@ describe("older chat media backfill", () => {
   it("stays off when the env flag is off, waits while transcript backfill is unfinished, and replaces no_hash once a hash arrives", async () => {
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     history.observe(marker("old", "image", DAY));
     const client = new MockXClient();
@@ -1039,6 +1053,7 @@ describe("older chat media backfill", () => {
     info = vi.spyOn(console, "info").mockImplementation(() => {});
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     history.observe(marker("polled", "audio", "2026-08-01T00:00:00.000Z"));
     const client = new MockXClient();
@@ -1116,6 +1131,7 @@ describe("older chat media backfill", () => {
   it("does not replay a stale edit over the stored transcript", async () => {
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     history.observe({
       ...marker("edited", "image", "2026-09-01T00:00:00.000Z"),
@@ -1183,6 +1199,7 @@ describe("older chat media backfill", () => {
     warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     history.observe(marker("seen", "image", "2026-10-01T00:00:00.000Z"));
     history.observe(marker("locked", "video", "2026-10-02T00:00:00.000Z"));
@@ -1244,6 +1261,7 @@ describe("older chat media backfill", () => {
     warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     history.observe(marker("locked", "image", "2026-10-02T00:00:00.000Z"));
     finishTranscript(store);
@@ -1281,6 +1299,7 @@ describe("older chat media backfill", () => {
   it("reopens a finished catch-up for a new marker and does not loop on no_hash", async () => {
     const dir = tempDir();
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const history = createChatHistory(store.db);
     history.observe(marker("legacy", "image", "2026-08-01T00:00:00.000Z"));
     finishTranscript(store);

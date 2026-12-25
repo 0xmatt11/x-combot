@@ -809,10 +809,34 @@ describe("chat history in the engine", () => {
   });
 
   it("queues backfill for a chat the bot sees for the first time", async () => {
-    const { engine, log } = setup();
+    const { engine, log, store } = setup();
+    await engine.processEvent(message({ id: "before-auth", conversationId: OTHER, text: "secret" }));
+    expect(log.listMessages(OTHER)).toEqual([]);
+    expect(log.backfillOf(OTHER)).toBeUndefined();
+    store.authorizeChat(OTHER);
     await engine.processEvent(message({ id: "first-sight", conversationId: OTHER, text: "new room" }));
     expect(log.backfillOf(OTHER)).toMatchObject({ done: false, pages: 0, cursor: null });
     expect(log.listMessages(OTHER)[0]?.text).toBe("new room");
+  });
+
+  it("holds the transcript cursor when a backfill page does not fully decrypt", async () => {
+    const { engine, client, log } = setup();
+    engine.noteChatForHistory(GROUP);
+    client.listConversationDmEvents = async () => ({
+      events: [message({ id: "kept", sequenceId: "s-kept", text: "visible" })],
+      nextToken: "cursor-2",
+      decryptIncomplete: true,
+    });
+    await engine.backfillChatHistory();
+    expect(log.listMessages(GROUP).map((row) => row.message_id)).toEqual(["kept"]);
+    expect(log.backfillOf(GROUP)).toMatchObject({ cursor: null, done: false, pages: 0 });
+  });
+
+  it("does not treat an unauthorized history row as a completed backfill page", async () => {
+    const { engine, log } = setup();
+    engine.noteChatForHistory(OTHER);
+    expect(await engine.backfillChatHistory()).toBe(false);
+    expect(log.backfillOf(OTHER)?.done).toBe(false);
   });
 });
 
@@ -912,7 +936,9 @@ describe("chat history backfill on the poller", () => {
     pollers.push(poller);
     const log = createChatHistory(store.db);
     expect(log.backfillOf(GROUP)?.done).toBe(false);
+    store.authorizeChat(OTHER);
     poller.observeFromActivity(OTHER, "seed-1");
+    engine.noteChatForHistory(OTHER);
     expect(log.backfillOf(OTHER)).toMatchObject({ done: false, pages: 0 });
   });
 });

@@ -552,6 +552,7 @@ describe("wake catch-up", () => {
       };
     });
     const store = new Store(":memory:");
+    for (const id of GROUPS) store.authorizeChat(id);
     const poller = new ChatPoller(
       { pullNew: pull } as unknown as ChatService,
       store,

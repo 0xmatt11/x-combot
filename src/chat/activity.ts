@@ -6,6 +6,7 @@ import type { ActivityConfig, ActivityTransport, DefaultsConfig } from "../types
 import type { ChatService } from "./service.js";
 import { canonicalChatGroupId } from "./ids.js";
 import { acceptsChatGroup, type ChatListenPolicy } from "./listen.js";
+import type { DmEvent } from "../types.js";
 import type { RawChatEvent } from "./http.js";
 import { normalizeRawChatEvent } from "./raw.js";
 
@@ -246,6 +247,7 @@ export class ChatActivityIntake {
     private readonly engine: ModerationEngine,
     private readonly policy: ChatListenPolicy,
     private readonly onSeen?: (conversationId: string, eventId: string | undefined) => void,
+    private readonly onRetry?: (conversationId: string, event: DmEvent) => void,
   ) {}
 
   async handle(body: unknown): Promise<void> {
@@ -272,20 +274,26 @@ export class ChatActivityIntake {
         raw: parsed.raw,
         keyEvents: parsed.keyEvents,
       });
-      // Seed the watermark only after a successful decrypt so a missing
-      // conversation key is retried. Older history is still not replayed.
-      this.onSeen?.(parsed.conversationId, events.length > 0 ? parsed.raw.id : undefined);
+      // Seed the watermark only after handling finishes so a thrown handler
+      // can be retried. Older history is still not replayed.
       for (const event of events) {
         try {
           await this.engine.processEvent(event, Date.now(), { backgroundLlm: true });
         } catch (error) {
           const held = await this.engine.holdLlmForChatLimit(event, error);
-          if (!held) throw error;
+          if (!held) {
+            this.onRetry?.(parsed.conversationId, event);
+            throw error;
+          }
           log.warn(
             `Activity kept a rate-limited LLM ask for retry in ${parsed.conversationId}`,
           );
         }
       }
+      this.onSeen?.(
+        parsed.conversationId,
+        events.length > 0 ? activityWatermarkId(parsed.raw.id, events[0]) : undefined,
+      );
       if (events.length > 0) {
         log.debug(
           `Activity chat.received delivered ${events.length} event(s) in ${parsed.conversationId}`,
@@ -380,6 +388,15 @@ function collectKeyEvents(payload: Record<string, unknown>): string[] {
     }
   }
   return keys;
+}
+
+function activityWatermarkId(rawId: string | undefined, event: DmEvent | undefined): string | undefined {
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (rawId && !uuid.test(rawId)) return rawId;
+  const snowflake = event?.rawSequenceId ?? event?.sequenceId;
+  if (snowflake && /^\d+$/.test(snowflake)) return snowflake;
+  if (event?.id && /^\d+$/.test(event.id)) return event.id;
+  return rawId;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

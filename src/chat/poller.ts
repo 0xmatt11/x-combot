@@ -26,6 +26,8 @@ export const CHAT_DISCOVERY_PAGE_SIZE = 50;
  * A small allowlist is still polled in full every tick.
  */
 export const CHAT_POLLS_PER_TICK = 8;
+/** Unauthorized groups still need a slow poll so `!auth` can arrive when Activity is off. */
+export const UNAUTHORIZED_POLL_MS = 60_000;
 /** Parallel history reads inside one tick. The tick itself never overlaps the next one. */
 export const DEFAULT_CHAT_POLL_CONCURRENCY = 4;
 export const MAX_CHAT_POLL_CONCURRENCY = 8;
@@ -173,6 +175,9 @@ export class ChatPoller {
   private readonly ids = new Set<string>();
   /** Conversations whose stored watermark was re-seeded because X_COMBOT_SKIP_BACKLOG=1. */
   private readonly backlogSkipped = new Set<string>();
+  /** Activity events that decrypted but whose handler threw before a watermark existed. */
+  private readonly activityRetries = new Map<string, Set<string>>();
+  private readonly unauthorizedPolledAt = new Map<string, number>();
   private readonly pending = new Set<string>();
   private cursor = 0;
   private readonly discoveryIntervalMs: number;
@@ -343,10 +348,21 @@ export class ChatPoller {
     if (!eventId) return;
     const key = watermarkKey(conversationId);
     if (this.store.getWatermark(key)) return;
+    this.activityRetries.delete(conversationId);
     this.store.setWatermark(key, eventId);
     log.info(
       `Seeded Chat watermark for ${conversationId} at ${eventId} from Activity; older messages will not be replayed. This chat stays quiet until the owner sends !auth.`,
     );
+  }
+
+  /** Remember an Activity event whose handler failed before the watermark was seeded. */
+  noteActivityRetry(conversationId: string, event: DmEvent): void {
+    if (!acceptsChatGroup(this.policy, conversationId)) return;
+    if (this.store.getWatermark(watermarkKey(conversationId))) return;
+    const ids = this.activityRetries.get(conversationId) ?? new Set<string>();
+    for (const key of eventReplayKeys(event)) ids.add(key);
+    ids.add(event.id);
+    this.activityRetries.set(conversationId, ids);
   }
 
   async tick(options?: { wake?: boolean }): Promise<void> {
@@ -515,7 +531,13 @@ export class ChatPoller {
 
   /** Most recently active first. Ties keep conversation-id order. No id is special-cased. */
   private pollableIds(): string[] {
-    return [...this.ids].filter((id) => !this.chat.isConversationInaccessible?.(id));
+    const now = this.clock();
+    return [...this.ids].filter((id) => {
+      if (this.chat.isConversationInaccessible?.(id)) return false;
+      if (this.store.isChatAuthorized(id)) return true;
+      const last = this.unauthorizedPolledAt.get(id);
+      return last === undefined || now - last >= UNAUTHORIZED_POLL_MS;
+    });
   }
 
   private idsForWake(counts: WakeCatchupCounts): string[] {
@@ -584,6 +606,9 @@ export class ChatPoller {
         const conversationId = ids[index];
         if (!conversationId) return;
         try {
+          if (!this.store.isChatAuthorized(conversationId)) {
+            this.unauthorizedPolledAt.set(conversationId, this.clock());
+          }
           const outcome = await this.pollConversation(conversationId);
           if (outcome.sawNew) sawNew = true;
           if (outcome.seeded) seeded = true;
@@ -609,7 +634,7 @@ export class ChatPoller {
 
   private async maybeDiscover(): Promise<void> {
     if (this.policy.mode !== "all" || this.discoveryDisabled) return;
-    if (Date.now() < this.nextDiscoveryAt) return;
+    if (this.clock() < this.nextDiscoveryAt) return;
     const pageBudget = this.inboxListed ? 1 : this.discoveryMaxPages;
     let token: string | undefined;
     let added = 0;
@@ -634,7 +659,7 @@ export class ChatPoller {
       }
       const capped = !this.inboxListed && Boolean(token);
       this.inboxListed = true;
-      this.nextDiscoveryAt = Date.now() + this.discoveryIntervalMs;
+      this.nextDiscoveryAt = this.clock() + this.discoveryIntervalMs;
       if (added > 0) {
         log.info(`Chat inbox discovery added ${added} encrypted group(s).`);
       }
@@ -653,7 +678,7 @@ export class ChatPoller {
         return;
       }
       const wait = Math.max(this.discoveryIntervalMs, nextPollDelayMs(this.discoveryIntervalMs, error));
-      this.nextDiscoveryAt = Date.now() + wait;
+      this.nextDiscoveryAt = this.clock() + wait;
       if (isApiBackoff(error)) {
         log.warn(`Chat inbox discovery was rate limited. Next attempt in ${wait}ms.`, error);
         throw error;
@@ -720,11 +745,13 @@ export class ChatPoller {
       );
       return { sawNew: false, seeded: true };
     }
-    const pulled = await this.chat.pullNew(conversationId, watermark, this.maxResults);
+    const pending = this.activityRetries.get(conversationId);
+    const pullWatermark = !watermark && pending && pending.size > 0 ? "empty" : watermark;
+    const pulled = await this.chat.pullNew(conversationId, pullWatermark, this.maxResults);
     for (const event of pulled.events) {
       this.noteActive(conversationId, eventTimeMs(event));
     }
-    if (!watermark) {
+    if (!watermark && !(pending && pending.size > 0)) {
       this.store.setWatermark(key, pulled.newestId ?? "empty");
       log.info(
         pulled.newestId
@@ -733,35 +760,62 @@ export class ChatPoller {
       );
       return { sawNew: false, seeded: true };
     }
-    try {
-      for (const event of pulled.events) {
-        this.recordStreamMiss(event);
+    let handledThrough: string | undefined;
+    let failed = false;
+    let handlerError: unknown;
+    const events = !watermark && pending
+      ? pulled.events.filter((event) => eventMatchesRetry(event, pending))
+      : pulled.events;
+    for (const event of events) {
+      this.recordStreamMiss(event);
+      try {
         if (!wakeCounts) {
           await this.engine.processEvent(event);
-          continue;
+        } else {
+          const disposition = wakeCommandDisposition(
+            this.store,
+            event,
+            this.clock(),
+            this.wakeCommandMaxAgeMs,
+          );
+          if (disposition === "stale") {
+            markEventHandled(this.store, event);
+            wakeCounts.stale += 1;
+          } else {
+            const actions = await this.engine.processEvent(event);
+            if (disposition === "handled") wakeCounts.alreadyHandled += 1;
+            else if (disposition === "fresh" && actions.replies.length > 0) wakeCounts.answered += 1;
+          }
         }
-        const disposition = wakeCommandDisposition(
-          this.store,
-          event,
-          this.clock(),
-          this.wakeCommandMaxAgeMs,
-        );
-        if (disposition === "stale") {
-          markEventHandled(this.store, event);
-          wakeCounts.stale += 1;
-          continue;
+        handledThrough = event.rawSequenceId ?? event.sequenceId ?? event.id;
+        if (pending) {
+          for (const id of eventReplayKeys(event)) pending.delete(id);
+          pending.delete(event.id);
         }
-        const actions = await this.engine.processEvent(event);
-        if (disposition === "handled") wakeCounts.alreadyHandled += 1;
-        else if (disposition === "fresh" && actions.replies.length > 0) wakeCounts.answered += 1;
+      } catch (error) {
+        failed = true;
+        handlerError = error;
+        log.error(`Chat poll handler failed for ${conversationId} event=${event.id}`, error);
+        break;
       }
-      return { sawNew: pulled.events.length > 0, seeded: false };
-    } finally {
-      // Move only through events that decrypted. A failed decrypt stays at
-      // or before the cursor so the next poll can retry it (keys may verify
-      // later). A reply throw still advances when decrypt itself succeeded.
-      if (pulled.watermarkId) this.store.setWatermark(key, pulled.watermarkId);
     }
+    if (!failed && pending && pending.size === 0) this.activityRetries.delete(conversationId);
+    // Advance only through events that were handled or deliberately skipped.
+    // A handler throw leaves the cursor before that event so the next poll retries it.
+    if (!watermark) {
+      if (!failed) {
+        this.store.setWatermark(key, pulled.newestId ?? "empty");
+        this.activityRetries.delete(conversationId);
+      }
+    } else if (!failed && pulled.watermarkId) {
+      this.store.setWatermark(key, pulled.watermarkId);
+    } else if (failed && handledThrough && decryptBoundaryAllows(events, handledThrough, pulled.watermarkId)) {
+      // A handler throw stops the batch. Keep the cursor on the last event that finished,
+      // but never past a ciphertext the service has not decrypted yet.
+      this.store.setWatermark(key, handledThrough);
+    }
+    if (failed && handlerError !== undefined && isApiBackoff(handlerError)) throw handlerError;
+    return { sawNew: events.length > 0, seeded: !watermark && !failed };
   }
 
   /**
@@ -841,6 +895,29 @@ function eventAlreadyHandled(store: Store, event: DmEvent): boolean {
       ? store.hasProcessedChatSequence(event.conversationId, event.sequenceId, event.id)
       : false)
   );
+}
+
+function eventMatchesRetry(event: DmEvent, pending: ReadonlySet<string>): boolean {
+  if (pending.has(event.id)) return true;
+  return eventReplayKeys(event).some((key) => pending.has(key));
+}
+
+function eventCursorIds(event: DmEvent): string[] {
+  return [event.rawSequenceId, event.sequenceId, event.id].filter((id): id is string => Boolean(id));
+}
+
+/** True when `handledThrough` is at or before the decrypt watermark in this batch. */
+function decryptBoundaryAllows(
+  events: readonly DmEvent[],
+  handledThrough: string,
+  decryptWatermark: string | undefined,
+): boolean {
+  if (!decryptWatermark) return false;
+  const handledAt = events.findIndex((event) => eventCursorIds(event).includes(handledThrough));
+  const decryptAt = events.findIndex((event) => eventCursorIds(event).includes(decryptWatermark));
+  if (handledAt < 0) return false;
+  if (decryptAt < 0) return handledThrough === decryptWatermark;
+  return handledAt <= decryptAt;
 }
 
 function markEventHandled(store: Store, event: DmEvent): void {

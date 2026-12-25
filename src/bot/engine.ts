@@ -635,6 +635,8 @@ export class ModerationEngine {
   private readonly casino = new CasinoTable();
   /** Users we have already resolved to a handle or display name. */
   private readonly namedUsers = new Map<string, XUser>();
+  /** Events this delivery claimed. A throw releases the claim so the next delivery can retry. */
+  private readonly claimedEvents = new WeakSet<DmEvent>();
   /** People seen in each conversation, for !ship name matching. */
   private readonly chatMembers = new Map<string, Map<string, XUser>>();
   /**
@@ -751,7 +753,14 @@ export class ModerationEngine {
     nowMs = Date.now(),
     options?: IncomingOptions,
   ): Promise<EngineActions> {
-    return commandContext.run(event, () => this.handleIncoming(event, nowMs, options));
+    try {
+      return await commandContext.run(event, () => this.handleIncoming(event, nowMs, options));
+    } catch (error) {
+      if (this.claimedEvents.delete(event)) this.releaseHandled(event);
+      throw error;
+    } finally {
+      this.claimedEvents.delete(event);
+    }
   }
 
   /**
@@ -823,7 +832,9 @@ export class ModerationEngine {
     // command they did not type into !ask and !purge.
     if (!options?.queueRun) {
       this.purgeMemory.remember(event);
-      this.recordChatHistory(event);
+      if (!event.conversationId || this.chatMayAct(event.conversationId)) {
+        this.recordChatHistory(event);
+      }
     }
     this.noteOpsActivity(event, nowMs);
 
@@ -857,6 +868,8 @@ export class ModerationEngine {
         isChatAuthMessage(event.text)
       ) {
         this.store.authorizeChat(event.conversationId);
+        this.recordChatHistory(event);
+        this.noteChatForHistory(event.conversationId);
         this.recordAudit({
           conversationId: event.conversationId,
           actorId: event.senderId,
@@ -966,6 +979,11 @@ export class ModerationEngine {
       return actions;
     }
 
+    if (!senderIsAdmin && this.store.isMuted(event.conversationId, senderId, nowMs)) {
+      await this.suppressMutedSender(event, actions, settings);
+      return actions;
+    }
+
     if (await this.tryLooseGamePlay(event, senderIsAdmin, settings, actions, nowMs)) {
       const trolled = await this.trollIfTarget(event, senderId, actions, nowMs);
       await this.linkroastIfSpam(event, senderId, actions, nowMs, trolled);
@@ -1069,12 +1087,15 @@ export class ModerationEngine {
           if (settings.attemptDeleteOnFlood) {
             await this.tryDelete(event.id, actions, event);
           }
-          this.store.mute(
-            event.conversationId,
-            senderId,
-            nowMs + settings.floodMuteMs,
-            "flood",
-          );
+          if (!this.mutationApplied(event, "flood")) {
+            this.store.mute(
+              event.conversationId,
+              senderId,
+              nowMs + settings.floodMuteMs,
+              "flood",
+            );
+            this.markMutation(event, "flood");
+          }
           this.noteMute(
             event.conversationId,
             this.config.botUserId,
@@ -1911,7 +1932,26 @@ export class ModerationEngine {
           )
         : false);
     for (const key of keys) this.store.markProcessed(key, event.createdAt);
+    if (!seen) this.claimedEvents.add(event);
     return seen;
+  }
+
+  private releaseHandled(event: DmEvent): void {
+    for (const key of eventReplayKeys(event)) this.store.clearProcessed(key);
+    const leaveKey = event.eventType === "ParticipantsLeave" ? leaveReplayKey(event) : undefined;
+    if (leaveKey) this.store.clearProcessed(leaveKey);
+  }
+
+  private mutationKey(event: DmEvent, kind: string): string {
+    return `applied:${kind}:${event.id}`;
+  }
+
+  private mutationApplied(event: DmEvent, kind: string): boolean {
+    return this.store.hasProcessed(this.mutationKey(event, kind));
+  }
+
+  private markMutation(event: DmEvent, kind: string): void {
+    this.store.markProcessed(this.mutationKey(event, kind), event.createdAt);
   }
 
   /** Index every id this message is known by, so a later +/− can find the author. */
@@ -2086,8 +2126,12 @@ export class ModerationEngine {
   }
 
   private async lookupDiceUser(userId: string): Promise<XUser | undefined> {
+    const cached = this.namedUsers.get(userId);
+    if (cached) return cached;
     try {
-      return await this.client.getUserById(userId);
+      const fetched = await this.client.getUserById(userId);
+      if (fetched) this.namedUsers.set(userId, fetched);
+      return fetched;
     } catch (error) {
       log.warn(`Could not look up user ${userId} for a game`, error);
       return undefined;
@@ -3740,8 +3784,11 @@ export class ModerationEngine {
           target,
         );
         const kickUntil = Date.now() + settings.autoMuteMs;
-        this.store.mute(conversationId, target.id, kickUntil, "kick-unavailable");
-        this.noteMute(conversationId, senderId, target.id, kickUntil, "kick");
+        if (!this.mutationApplied(event, "kick")) {
+          this.store.mute(conversationId, target.id, kickUntil, "kick-unavailable");
+          this.noteMute(conversationId, senderId, target.id, kickUntil, "kick");
+          this.markMutation(event, "kick");
+        }
         this.recordAudit({
           conversationId,
           actorId: senderId,
@@ -3768,8 +3815,11 @@ export class ModerationEngine {
         if (!target) return;
         const minutes = command.minutes && command.minutes > 0 ? command.minutes : DEFAULT_MUTE_MINUTES;
         const until = Date.now() + minutes * 60_000;
-        this.store.mute(conversationId, target.id, until, "manual");
-        this.noteMute(conversationId, senderId, target.id, until, "manual");
+        if (!this.mutationApplied(event, "mute")) {
+          this.store.mute(conversationId, target.id, until, "manual");
+          this.noteMute(conversationId, senderId, target.id, until, "manual");
+          this.markMutation(event, "mute");
+        }
         actions.muted = true;
         await this.reply(
           conversationId,
@@ -3875,14 +3925,20 @@ export class ModerationEngine {
       case "set": {
         const patch = parseSetting(command.key, command.value);
         if (!patch) {
+          const known = SETTING_KEYS.has(command.key.toLowerCase());
           await this.reply(
             conversationId,
-            `Unknown setting "${command.key}". Try: ${[...SETTING_KEYS].join(", ")}`,
+            known
+              ? `Invalid value for "${command.key}".`
+              : `Unknown setting "${command.key}". Try: ${[...SETTING_KEYS].join(", ")}`,
             actions,
           );
           return;
         }
-        this.store.patchSettings(conversationId, patch);
+        if (!this.mutationApplied(event, "set")) {
+          this.store.patchSettings(conversationId, patch);
+          this.markMutation(event, "set");
+        }
         await this.reply(conversationId, `Updated ${command.key}.`, actions);
         return;
       }
@@ -5384,7 +5440,10 @@ export class ModerationEngine {
     actions: EngineActions,
     user?: XUser,
   ): Promise<number> {
-    const count = this.store.addWarn(event.conversationId, userId, adminId, reason);
+    const count = this.mutationApplied(event, "warn")
+      ? this.store.getWarnCount(event.conversationId, userId)
+      : this.store.addWarn(event.conversationId, userId, adminId, reason);
+    if (!this.mutationApplied(event, "warn")) this.markMutation(event, "warn");
     actions.warned = true;
     this.recordAudit({
       conversationId: event.conversationId,
@@ -5403,8 +5462,11 @@ export class ModerationEngine {
     );
     if (count >= settings.warnLimit) {
       const until = Date.now() + settings.autoMuteMs;
-      this.store.mute(event.conversationId, userId, until, "warn-limit");
-      this.noteMute(event.conversationId, adminId, userId, until, "warn-limit");
+      if (!this.mutationApplied(event, "warn-mute")) {
+        this.store.mute(event.conversationId, userId, until, "warn-limit");
+        this.noteMute(event.conversationId, adminId, userId, until, "warn-limit");
+        this.markMutation(event, "warn-mute");
+      }
       actions.muted = true;
       await this.reply(
         event.conversationId,
@@ -5869,7 +5931,11 @@ export class ModerationEngine {
     if (this.historyBackoff.active(nowMs)) return false;
     const next = this.chatHistory.nextBackfill();
     if (!next) return false;
-    let page: { events: DmEvent[]; nextToken?: string };
+    if (isChatGroupId(next.conversationId) && !this.store.isChatAuthorized(next.conversationId)) {
+      this.chatHistory.touchBackfill(next.conversationId);
+      return false;
+    }
+    let page: { events: DmEvent[]; nextToken?: string; decryptIncomplete?: boolean };
     try {
       page = await this.client.listConversationDmEvents({
         conversationId: next.conversationId,
@@ -5895,6 +5961,13 @@ export class ModerationEngine {
       const counts = this.chatHistory.observe(event);
       added += counts.messages + counts.membership;
       this.queueChatMedia(event);
+    }
+    if (page.decryptIncomplete) {
+      this.chatHistory.touchBackfill(next.conversationId);
+      log.warn(
+        `Chat history backfill left a page undecrypted conversation=${next.conversationId} pages=${next.pages} stored=${next.stored}`,
+      );
+      return true;
     }
     const done = !page.nextToken;
     const saved = this.chatHistory.saveBackfillPage({
@@ -5935,6 +6008,10 @@ export class ModerationEngine {
       this.chatHistory.reopenMediaBackfill(conversationId);
       next = this.chatHistory.nextMediaBackfill();
       if (!next) return false;
+    }
+    if (isChatGroupId(next.conversationId) && !this.store.isChatAuthorized(next.conversationId)) {
+      this.chatHistory.touchMediaBackfill(next.conversationId);
+      return false;
     }
     let page: { events: DmEvent[]; nextToken?: string; decryptIncomplete?: boolean };
     try {
@@ -7474,6 +7551,17 @@ function membershipText(template: string, user: XUser): string {
   }).trim();
 }
 
+function finiteSetting(
+  key: "flood_max_messages" | "flood_window_ms" | "flood_mute_ms" | "warn_limit" | "auto_mute_ms",
+  value: string,
+  min?: number,
+): ConversationSettings | undefined {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return undefined;
+  if (min !== undefined && n < min) return undefined;
+  return { [key]: n };
+}
+
 function parseSetting(key: string, value: string): ConversationSettings | undefined {
   const normalized = key.toLowerCase();
   if (!SETTING_KEYS.has(normalized)) return undefined;
@@ -7487,11 +7575,11 @@ function parseSetting(key: string, value: string): ConversationSettings | undefi
   if (normalized === "leave_text") return { leave_text: value };
   if (normalized === "rules") return { rules: value };
   if (normalized === "help") return { help: value };
-  if (normalized === "flood_max_messages") return { flood_max_messages: Number(value) };
-  if (normalized === "flood_window_ms") return { flood_window_ms: Number(value) };
-  if (normalized === "flood_mute_ms") return { flood_mute_ms: Number(value) };
-  if (normalized === "warn_limit") return { warn_limit: Number(value) };
-  if (normalized === "auto_mute_ms") return { auto_mute_ms: Number(value) };
+  if (normalized === "flood_max_messages") return finiteSetting("flood_max_messages", value);
+  if (normalized === "flood_window_ms") return finiteSetting("flood_window_ms", value);
+  if (normalized === "flood_mute_ms") return finiteSetting("flood_mute_ms", value);
+  if (normalized === "warn_limit") return finiteSetting("warn_limit", value, 1);
+  if (normalized === "auto_mute_ms") return finiteSetting("auto_mute_ms", value, 0);
   if (normalized === "llm_enabled") {
     return { llm_enabled: ["1", "true", "on", "yes"].includes(value.toLowerCase()) };
   }

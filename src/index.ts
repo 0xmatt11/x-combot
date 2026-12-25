@@ -636,10 +636,12 @@ async function main(): Promise<void> {
         bearerToken: activity.bearerToken,
         webhookPort: activity.webhookPort,
         webhookPath: activity.webhookPath,
+        webhookSpoolDir: `${env.databasePath}.activity-webhook`,
         webhookPublicUrl: activity.webhookPublicUrl,
         health,
         policy: listen.policy,
         onSeen: (conversationId, eventId) => chatPoller?.observeFromActivity(conversationId, eventId),
+        onRetry: (conversationId, event) => chatPoller?.noteActivityRetry(conversationId, event),
         onStreamBytes: () => {
           const at = Date.now();
           streamBytes.at = at;
@@ -926,10 +928,12 @@ async function startActivityRuntime(options: {
   bearerToken?: string;
   webhookPort: number;
   webhookPath: string;
+  webhookSpoolDir?: string;
   webhookPublicUrl?: string;
   health: RuntimeHealth;
   policy: ChatListenPolicy;
   onSeen?: (conversationId: string, eventId: string | undefined) => void;
+  onRetry?: (conversationId: string, event: import("./types.js").DmEvent) => void;
   onStreamBytes?: () => void;
   /** A JSON payload, not a blank keepalive line. */
   onStreamEvent?: () => void;
@@ -938,7 +942,13 @@ async function startActivityRuntime(options: {
 }): Promise<{ stop(): void; webhook?: ActivityWebhook; stream?: ActivityStreamHandle } | undefined> {
   if (!options.enabled) return undefined;
   options.health.markActivityEnabled();
-  const intake = new ChatActivityIntake(options.chat, options.engine, options.policy, options.onSeen);
+  const intake = new ChatActivityIntake(
+    options.chat,
+    options.engine,
+    options.policy,
+    options.onSeen,
+    options.onRetry,
+  );
 
   if (options.subscribe) {
     try {
@@ -1005,6 +1015,8 @@ async function startActivityRuntime(options: {
       webhook = await startActivityWebhook({
         port: options.webhookPort,
         path: options.webhookPath,
+        host: options.env.activityWebhookHost,
+        spoolDir: options.webhookSpoolDir,
         clientSecret: options.env.clientSecret,
         onEvent: (body) => intake.handle(body),
       });

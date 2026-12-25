@@ -10,6 +10,10 @@ const WATERMARK_KEY = "dm_events";
 export class Poller {
   private stopped = false;
   private timer: NodeJS.Timeout | undefined;
+  /** Continues a DM page walk when the watermark was past this poll's page budget. */
+  private catchup:
+    | { watermark: string; token: string; events: DmEvent[] }
+    | undefined;
 
   constructor(
     private readonly client: XClient,
@@ -49,9 +53,9 @@ export class Poller {
   }
 
   async pollOnce(): Promise<void> {
-    const { events } = await this.client.listDmEvents({ maxResults: this.maxResults });
-    const newest = events[0];
     const watermark = this.store.getWatermark(WATERMARK_KEY);
+    const listed = await this.listUntilWatermark(watermark);
+    const newest = listed.events[0];
 
     if (!watermark) {
       if (newest) {
@@ -65,18 +69,61 @@ export class Poller {
       return;
     }
 
-    const incoming = collectNewEvents(events, watermark);
+    if (!listed.found && listed.more) {
+      log.warn(
+        `DM watermark ${watermark} was not in the pages read this poll; leaving the cursor in place.`,
+      );
+      return;
+    }
+
+    const incoming = collectNewEvents(listed.events, watermark);
+    let handledThrough: string | undefined;
     for (const event of incoming) {
       if (!event.conversationId || !isGroupConversation(event.conversationId)) {
         this.store.markProcessed(event.id, event.createdAt);
+        handledThrough = event.id;
         continue;
       }
-      await this.engine.processEvent(event);
+      try {
+        await this.engine.processEvent(event);
+        handledThrough = event.id;
+      } catch (error) {
+        log.error(`DM poll handler failed for event=${event.id}`, error);
+        if (handledThrough) this.store.setWatermark(WATERMARK_KEY, handledThrough);
+        throw error;
+      }
     }
 
     if (newest) {
       this.store.setWatermark(WATERMARK_KEY, newest.id);
     }
+  }
+
+  private async listUntilWatermark(
+    watermark: string | undefined,
+  ): Promise<{ events: DmEvent[]; found: boolean; more: boolean }> {
+    const saved = watermark && this.catchup?.watermark === watermark ? this.catchup : undefined;
+    if (!saved) this.catchup = undefined;
+    const events: DmEvent[] = saved ? [...saved.events] : [];
+    let token = saved?.token;
+    for (let page = 0; page < 8; page += 1) {
+      const listed = await this.client.listDmEvents({
+        maxResults: this.maxResults,
+        paginationToken: token,
+      });
+      events.push(...listed.events);
+      if (!watermark || watermark === "empty" || events.some((event) => event.id === watermark)) {
+        this.catchup = undefined;
+        return { events, found: true, more: false };
+      }
+      token = listed.nextToken;
+      if (!token) {
+        this.catchup = undefined;
+        return { events, found: false, more: false };
+      }
+    }
+    if (watermark && token) this.catchup = { watermark, token, events };
+    return { events, found: false, more: Boolean(token) };
   }
 }
 

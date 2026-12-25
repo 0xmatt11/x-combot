@@ -105,14 +105,20 @@ export async function readActivityBody(
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let wakeRoom: (() => void) | undefined;
   const onAbort = () => {
     void reader.cancel().catch(() => undefined);
+    const notifyRoom = wakeRoom;
+    wakeRoom = undefined;
+    notifyRoom?.();
   };
   options?.signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const queue: unknown[] = [];
+    const queueLimit = 64;
     let reading = true;
     let wake: (() => void) | undefined;
+    let room: (() => void) | undefined;
     const poke = () => {
       const notify = wake;
       wake = undefined;
@@ -122,6 +128,10 @@ export async function readActivityBody(
       for (;;) {
         const next = queue.shift();
         if (next !== undefined) {
+          const notifyRoom = room;
+          room = undefined;
+          wakeRoom = undefined;
+          notifyRoom?.();
           await dispatchParsed(next, onEvent);
           continue;
         }
@@ -150,7 +160,17 @@ export async function readActivityBody(
         buffer += decoder.decode(value, { stream: true });
         const taken = takeActivityLines(buffer);
         buffer = taken.rest;
-        for (const line of taken.lines) pushLine(line);
+        for (const line of taken.lines) {
+          while (queue.length >= queueLimit) {
+            if (options?.signal?.aborted) break;
+            await new Promise<void>((resolve) => {
+              room = resolve;
+              wakeRoom = resolve;
+            });
+          }
+          if (options?.signal?.aborted) break;
+          pushLine(line);
+        }
       }
       buffer += decoder.decode();
       const tail = buffer.trim();
@@ -158,7 +178,7 @@ export async function readActivityBody(
     } finally {
       reading = false;
       poke();
-      if (!options?.signal?.aborted) await consumer;
+      await consumer;
     }
   } finally {
     options?.signal?.removeEventListener("abort", onAbort);
