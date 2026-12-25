@@ -1,4 +1,5 @@
 import { lookup as dnsLookup } from "node:dns/promises";
+import https from "node:https";
 import { containsBannedAgeTerm } from "./adult-filter.js";
 
 const MAX_IMAGE_BYTES = 5_000_000;
@@ -57,6 +58,7 @@ function isBlockedIpv4(parts: readonly number[]): boolean {
   const b = parts[1] ?? 0;
   if (a === 0 || a === 10 || a === 127) return true;
   if (a === 169 && b === 254) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
   if (a >= 224) return true;
@@ -116,20 +118,73 @@ export function isBlockedImageHost(hostname: string): boolean {
   return false;
 }
 
-async function destinationAllowed(url: URL, lookup: HostLookup): Promise<boolean> {
-  if (url.protocol !== "https:") return false;
-  if (containsBannedAgeTerm(`${url.hostname}${url.pathname}`)) return false;
-  if (isBlockedImageHost(url.hostname)) return false;
+async function destinationAllowed(
+  url: URL,
+  lookup: HostLookup,
+): Promise<{ ok: true; address?: string } | { ok: false }> {
+  if (url.protocol !== "https:") return { ok: false };
+  if (containsBannedAgeTerm(`${url.hostname}${url.pathname}`)) return { ok: false };
+  if (isBlockedImageHost(url.hostname)) return { ok: false };
   const literal = url.hostname.replace(/^\[|\]$/g, "");
-  if (parseIpv4(literal) || literal.includes(":")) return !isBlockedAddress(literal);
+  if (parseIpv4(literal) || literal.includes(":")) {
+    return isBlockedAddress(literal) ? { ok: false } : { ok: true, address: literal };
+  }
   let addresses: readonly string[];
   try {
     addresses = await lookup(url.hostname);
   } catch {
-    return false;
+    return { ok: false };
   }
-  if (addresses.length === 0) return false;
-  return addresses.every((address) => !isBlockedAddress(address));
+  if (addresses.length === 0) return { ok: false };
+  if (!addresses.every((address) => !isBlockedAddress(address))) return { ok: false };
+  return { ok: true, address: addresses[0] };
+}
+
+/** Connect to the address that already passed the private-range check. */
+function pinnedFetch(url: string, address: string, init: RequestInit): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const req = https.request(
+      {
+        protocol: "https:",
+        hostname: address,
+        servername: target.hostname,
+        port: target.port || 443,
+        path: `${target.pathname}${target.search}`,
+        method: "GET",
+        headers: {
+          Host: target.host,
+          Accept: "image/jpeg,image/png,image/gif,image/webp",
+          "User-Agent": "x-combot/1.0 (adult image command)",
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          const headers = new Headers();
+          for (const [key, value] of Object.entries(res.headers)) {
+            if (typeof value === "string") headers.set(key, value);
+            else if (Array.isArray(value)) headers.set(key, value.join(", "));
+          }
+          resolve(
+            new Response(Buffer.concat(chunks), {
+              status: res.statusCode ?? 0,
+              headers,
+            }),
+          );
+        });
+      },
+    );
+    const signal = init.signal;
+    const onAbort = () => {
+      req.destroy(new Error("aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    req.on("error", reject);
+    req.setTimeout(15_000, () => req.destroy(new Error("timeout")));
+    req.end();
+  });
 }
 
 async function readCapped(response: Response): Promise<Uint8Array | undefined> {
@@ -194,16 +249,21 @@ export async function fetchAdultImage(
 
   let response: Response | undefined;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    if (!(await destinationAllowed(current, lookup))) return undefined;
+    const allowed = await destinationAllowed(current, lookup);
+    if (!allowed.ok) return undefined;
+    const init: RequestInit = {
+      redirect: "manual",
+      signal: AbortSignal.timeout(15_000),
+      headers: {
+        Accept: "image/jpeg,image/png,image/gif,image/webp",
+        "User-Agent": "x-combot/1.0 (adult image command)",
+      },
+    };
     try {
-      response = await fetchImpl(current.toString(), {
-        redirect: "manual",
-        signal: AbortSignal.timeout(15_000),
-        headers: {
-          Accept: "image/jpeg,image/png,image/gif,image/webp",
-          "User-Agent": "x-combot/1.0 (adult image command)",
-        },
-      });
+      response =
+        fetchImpl === fetch && allowed.address
+          ? await pinnedFetch(current.toString(), allowed.address, init)
+          : await fetchImpl(current.toString(), init);
     } catch {
       return undefined;
     }

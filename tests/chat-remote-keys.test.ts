@@ -260,7 +260,7 @@ describe("remote public key cache", () => {
     http.pages.push(page());
     const cipher = new FakeCipher();
     cipher.events.set("blob", { type: "message", content: { text: "hi" } });
-    await service(http, cipher, file).pullNew(GROUP, undefined, 10);
+    await service(http, cipher, file).pullNew(GROUP, "empty", 10);
 
     expect(statSync(file).mode & 0o777).toBe(0o600);
     const raw = readFileSync(file, "utf8");
@@ -294,7 +294,7 @@ describe("remote public key cache", () => {
     firstHttp.pages.push(page());
     const firstCipher = new FakeCipher();
     firstCipher.events.set("blob", { type: "message", content: { text: "hi" } });
-    await service(firstHttp, firstCipher, file).pullNew(GROUP, undefined, 10);
+    await service(firstHttp, firstCipher, file).pullNew(GROUP, "empty", 10);
     expect(firstHttp.keyGets).toEqual(["alice-1"]);
 
     const http = new FakeHttp();
@@ -323,7 +323,7 @@ describe("remote public key cache", () => {
     const http = new FakeHttp();
     http.keyError = Object.assign(new Error("Rate limited"), { status: 429, retryAfterMs: 40 });
     http.pages.push(page());
-    await expect(service(http, new FakeCipher(), file).pullNew(GROUP, undefined, 10)).rejects.toThrow(
+    await expect(service(http, new FakeCipher(), file).pullNew(GROUP, "empty", 10)).rejects.toThrow(
       /Rate limited/,
     );
     expect(existsSync(file)).toBe(false);
@@ -332,7 +332,7 @@ describe("remote public key cache", () => {
     again.pages.push(page());
     const cipher = new FakeCipher();
     cipher.events.set("blob", { type: "message", content: { text: "hi" } });
-    await service(again, cipher, file).pullNew(GROUP, undefined, 10);
+    await service(again, cipher, file).pullNew(GROUP, "empty", 10);
     expect(again.keyGets).toEqual(["alice-1"]);
 
     const blocked = new FakeHttp();
@@ -341,7 +341,7 @@ describe("remote public key cache", () => {
     blocked.pages.push(page());
     const second = service(blocked, cipher, file);
     const before = readFileSync(file, "utf8");
-    await expect(second.pullNew(GROUP, undefined, 10)).rejects.toThrow(/Rate limited/);
+    await expect(second.pullNew(GROUP, "empty", 10)).rejects.toThrow(/Rate limited/);
     expect(readFileSync(file, "utf8")).toBe(before);
     expect(before).not.toContain("bob-2");
     expect(second.publicKeyHealth().cachedUsers).toBe(1);
@@ -354,7 +354,7 @@ describe("remote public key cache", () => {
     seeded.pages.push(page());
     const seededCipher = new FakeCipher();
     seededCipher.events.set("blob", { type: "message", content: { text: "hi" } });
-    await service(seeded, seededCipher, file).pullNew(GROUP, undefined, 10);
+    await service(seeded, seededCipher, file).pullNew(GROUP, "empty", 10);
 
     const http = new FakeHttp();
     http.keyError = Object.assign(new Error("Rate limited"), { status: 429, retryAfterMs: 60_000 });
@@ -362,7 +362,7 @@ describe("remote public key cache", () => {
     const cipher = new FakeCipher();
     cipher.events.set("blob", { type: "message", content: { text: "hi" } });
     const restarted = service(http, cipher, file, { remoteKeyTtlMs: 0 });
-    await restarted.pullNew(GROUP, undefined, 10);
+    await restarted.pullNew(GROUP, "empty", 10);
     await restarted.pullNew(GROUP, "evt-1", 10);
     expect(http.keyGets).toEqual(["alice-1"]);
     expect(restarted.publicKeyHealth().cachedUsers).toBe(1);
@@ -403,7 +403,7 @@ describe("remote public key cache", () => {
     http.pages.push(page());
     const cipher = new FakeCipher();
     cipher.events.set("blob", { type: "message", content: { text: "hi" } });
-    await service(http, cipher, file).pullNew(GROUP, undefined, 10);
+    await service(http, cipher, file).pullNew(GROUP, "empty", 10);
 
     expect(http.keyGets).toEqual(["bob-2"]);
     const saved = loadRemoteKeyCache(file);
@@ -420,7 +420,7 @@ describe("remote public key cache", () => {
     cipher.events.set("blob", { type: "message", content: { text: "hi" } });
     const chat = service(http, cipher, file);
     expect(chat.publicKeyHealth().cachedUsers).toBe(0);
-    await chat.pullNew(GROUP, undefined, 10);
+    await chat.pullNew(GROUP, "empty", 10);
     expect(http.keyGets).toEqual(["alice-1"]);
     expect(loadRemoteKeyCache(file).invalid).toBeUndefined();
     expect(loadRemoteKeyCache(file).users.has("alice-1")).toBe(true);

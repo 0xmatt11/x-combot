@@ -575,9 +575,21 @@ export class ChatService {
       if (raw.encoded_event) onlyEncoded.add(raw.encoded_event);
     }
     // First sight of a conversation seeds the watermark in the poller and does not replay.
+    // Check membership so a group this account left is skipped, but do not fetch
+    // public keys: nothing on this page is decrypted.
     if (watermarkId === undefined) {
-      await this.decryptPages(conversationId, pages, { onlyEncoded });
+      try {
+        await this.http.getMemberIds(conversationId);
+      } catch (error) {
+        if (rateLimitWaitMs(error) !== undefined) throw error;
+        if (this.noteInaccessible(conversationId, error)) {
+          throw new ChatConversationInaccessibleError(conversationId, error);
+        }
+      }
       return { newestId, events: [], watermarkId: newestId ?? "empty" };
+    }
+    if (this.catchupWalk.get(conversationId)?.watermark === watermarkId) {
+      return { newestId, events: [] };
     }
 
     let batch = await this.decryptPageBatch(conversationId, pages, {
@@ -1798,14 +1810,30 @@ export class ChatService {
     );
   }
 
+  private readonly catchupWalk = new Map<
+    string,
+    { watermark: string; pages: RawChatEventsPage[]; token?: string }
+  >();
+
   private async loadPages(
     conversationId: string,
     watermarkId: string | undefined,
     maxResults: number,
   ): Promise<RawChatEventsPage[]> {
-    const pages: RawChatEventsPage[] = [];
-    let token: string | undefined;
-    for (let pageIndex = 0; pageIndex < MAX_CATCHUP_PAGES; pageIndex += 1) {
+    if (watermarkId === undefined) {
+      const page = normalizeChatPage(
+        await this.http.getConversationEvents(conversationId, { maxResults }),
+      );
+      return [page];
+    }
+    const saved = this.catchupWalk.get(conversationId);
+    const pages: RawChatEventsPage[] =
+      saved && saved.watermark === watermarkId ? [...saved.pages] : [];
+    let token = saved && saved.watermark === watermarkId ? saved.token : undefined;
+    let found = pages.some((page) => pageHasWatermark(page, watermarkId));
+    let fetched = 0;
+    while (!found && fetched < MAX_CATCHUP_PAGES) {
+      if (pages.length > 0 && !token) break;
       const page = normalizeChatPage(
         await this.http.getConversationEvents(conversationId, {
           maxResults,
@@ -1813,12 +1841,16 @@ export class ChatService {
         }),
       );
       pages.push(page);
-      if (watermarkId === undefined) break;
-      const ids = (page.data ?? []).map((event) => event.id).filter((id): id is string => Boolean(id));
-      const found = watermarkId === "empty" || ids.includes(watermarkId);
+      fetched += 1;
+      found = pageHasWatermark(page, watermarkId);
       token = page.meta?.next_token;
-      if (found || !token) break;
+      if (!token) break;
     }
+    if (!found && token) {
+      this.catchupWalk.set(conversationId, { watermark: watermarkId, pages, token });
+      return pages;
+    }
+    this.catchupWalk.delete(conversationId);
     return pages;
   }
 
@@ -3262,6 +3294,13 @@ function mutedPlaceholderAliases(raw: RawChatEvent, eventId: string, sequenceId:
   if (cipher) aliasIds.push(cipher);
   if (isSnowflakeId(sequenceId) && sequenceId !== eventId) aliasIds.push(sequenceId);
   return aliasIds.length > 0 ? aliasIds : undefined;
+}
+
+function pageHasWatermark(page: RawChatEventsPage, watermarkId: string): boolean {
+  if (watermarkId === "empty") return true;
+  return (page.data ?? []).some(
+    (event) => event.id === watermarkId || event.sequence_id === watermarkId,
+  );
 }
 
 function clipReason(message: string): string {

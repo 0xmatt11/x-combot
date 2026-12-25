@@ -390,4 +390,76 @@ describe("stream and poll dedupe", () => {
     expect(client.sent.filter((message) => message.text.includes("RULES_TEXT"))).toHaveLength(1);
     expect(client.sent.filter((message) => message.text.includes("HELP_TEXT"))).toHaveLength(1);
   });
+
+  it("does not advance the Chat watermark past an event whose handler throws", async () => {
+    const store = new Store(":memory:");
+    store.authorizeChat(GROUP);
+    store.setWatermark(watermarkKey(GROUP), "old");
+    const first = command({ id: "evt-1", text: "one", sequenceId: "11" });
+    const second = command({ id: "evt-2", text: "two", sequenceId: "12" });
+    const seen: string[] = [];
+    let fail = true;
+    const poller = new ChatPoller(
+      {
+        pullNew: async () => ({
+          events: [first, second],
+          newestId: "evt-2",
+          watermarkId: "evt-2",
+        }),
+      } as unknown as ChatService,
+      store,
+      {
+        processEvent: async (event: DmEvent) => {
+          seen.push(event.id);
+          if (fail && event.id === "evt-1") throw new Error("handler failed");
+        },
+      } as unknown as ModerationEngine,
+      300_000,
+      [GROUP],
+      50,
+    );
+    pollers.push(poller);
+    stores.push(store);
+
+    await poller.pollOnce();
+    expect(seen).toEqual(["evt-1"]);
+    expect(store.getWatermark(watermarkKey(GROUP))).toBe("old");
+
+    fail = false;
+    await poller.pollOnce();
+    expect(seen).toEqual(["evt-1", "evt-1", "evt-2"]);
+    expect(store.getWatermark(watermarkKey(GROUP))).toBe("evt-2");
+  });
+
+  it("polls an unauthorized group again only after a minute", async () => {
+    let now = NOW;
+    let pulls = 0;
+    const store = new Store(":memory:");
+    const poller = new ChatPoller(
+      {
+        pullNew: async () => {
+          pulls += 1;
+          return emptyPull();
+        },
+      } as unknown as ChatService,
+      store,
+      { processEvent: vi.fn() } as unknown as ModerationEngine,
+      300_000,
+      [GROUP],
+      50,
+      300_000,
+      { now: () => now },
+    );
+    pollers.push(poller);
+    stores.push(store);
+
+    await poller.pollOnce();
+    expect(pulls).toBe(1);
+    now += 59_999;
+    await poller.pollOnce();
+    expect(pulls).toBe(1);
+    now += 1;
+    await poller.pollOnce();
+    expect(pulls).toBe(2);
+  });
 });

@@ -157,6 +157,56 @@ describe("Poller scheduling", () => {
 
     poller.stop();
   });
+
+  it("pages until the DM watermark and leaves the cursor when a handler throws", async () => {
+    const watermarks = new Map<string, string>([["dm_events", "old"]]);
+    const store = {
+      getWatermark: (key: string) => watermarks.get(key),
+      setWatermark: (key: string, value: string) => {
+        watermarks.set(key, value);
+      },
+      markProcessed: () => {},
+    } as unknown as Store;
+    const newer = {
+      id: "new-1",
+      eventType: "MessageCreate",
+      conversationId: "1578398451921985538",
+      senderId: "alice",
+      text: "!help",
+    };
+    const listDmEvents = vi.fn(async (params: { paginationToken?: string }) => {
+      if (!params.paginationToken) {
+        return { events: [newer], nextToken: "page-2" };
+      }
+      return {
+        events: [
+          {
+            id: "old",
+            eventType: "MessageCreate",
+            conversationId: "1578398451921985538",
+            senderId: "alice",
+            text: "earlier",
+          },
+        ],
+      };
+    });
+    const processEvent = vi.fn().mockRejectedValueOnce(new Error("handler failed")).mockResolvedValue({});
+    const poller = new Poller(
+      { listDmEvents } as unknown as XClient,
+      store,
+      { processEvent } as unknown as ModerationEngine,
+      INTERVAL_MS,
+      50,
+    );
+
+    await poller.pollOnce();
+    expect(listDmEvents).toHaveBeenCalledTimes(2);
+    expect(watermarks.get("dm_events")).toBe("old");
+
+    await poller.pollOnce();
+    expect(processEvent).toHaveBeenCalledTimes(2);
+    expect(watermarks.get("dm_events")).toBe("new-1");
+  });
 });
 
 describe("Poller with LiveXClient backoff", () => {

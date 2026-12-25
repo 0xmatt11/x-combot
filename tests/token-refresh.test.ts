@@ -83,6 +83,14 @@ describe("durable token file", () => {
     expectTrue(loaded?.refreshToken === "refresh-new", "loaded refresh token");
   });
 
+  it("ignores a corrupt tokens.json instead of throwing", () => {
+    const dir = tempDir();
+    dirs.push(dir);
+    const tokenPath = path.join(dir, "tokens.json");
+    fs.writeFileSync(tokenPath, "{", { mode: 0o600 });
+    expectTrue(loadTokensFromDisk(tokenPath) === undefined, "corrupt token file");
+  });
+
   it("leaves the old file intact if the write fails midway", () => {
     const dir = tempDir();
     dirs.push(dir);

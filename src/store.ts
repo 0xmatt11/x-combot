@@ -430,6 +430,11 @@ export class Store {
       .run(eventId, createdAt ?? null);
   }
 
+  /** Drop a claim so a failed handler can run again on the next delivery. */
+  clearProcessed(eventId: string): void {
+    this.db.prepare("DELETE FROM processed_events WHERE event_id = ?").run(eventId);
+  }
+
   getWatermark(key: string): string | undefined {
     const row = this.db
       .prepare("SELECT value FROM watermarks WHERE key = ?")
@@ -701,22 +706,25 @@ export class Store {
     tsMs: number,
     windowMs: number,
   ): number {
-    this.db
-      .prepare(
-        "INSERT INTO flood_events (conversation_id, user_id, event_id, ts_ms) VALUES (?, ?, ?, ?)",
-      )
-      .run(conversationId, userId, eventId, tsMs);
-    this.db
-      .prepare(
-        "DELETE FROM flood_events WHERE conversation_id = ? AND user_id = ? AND ts_ms < ?",
-      )
-      .run(conversationId, userId, tsMs - windowMs);
-    const row = this.db
-      .prepare(
-        "SELECT COUNT(*) AS count FROM flood_events WHERE conversation_id = ? AND user_id = ? AND ts_ms >= ?",
-      )
-      .get(conversationId, userId, tsMs - windowMs) as { count: number };
-    return row.count;
+    const write = this.db.transaction(() => {
+      this.db
+        .prepare(
+          "INSERT INTO flood_events (conversation_id, user_id, event_id, ts_ms) VALUES (?, ?, ?, ?)",
+        )
+        .run(conversationId, userId, eventId, tsMs);
+      this.db
+        .prepare(
+          "DELETE FROM flood_events WHERE conversation_id = ? AND user_id = ? AND ts_ms < ?",
+        )
+        .run(conversationId, userId, tsMs - windowMs);
+      const row = this.db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM flood_events WHERE conversation_id = ? AND user_id = ? AND ts_ms >= ?",
+        )
+        .get(conversationId, userId, tsMs - windowMs) as { count: number };
+      return row.count;
+    });
+    return write();
   }
 
   setLastUserMessage(

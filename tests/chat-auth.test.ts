@@ -150,6 +150,7 @@ describe("encrypted Chat !auth gate", () => {
     expect(count(store, "flood_events")).toBe(0);
     expect(count(store, "warns")).toBe(0);
     expect(store.getUserXp(chatId, alice.id).xp).toBe(0);
+    expect(count(store, "chat_history_messages")).toBe(0);
   });
 
   it("authorizes when Matt sends !auth, persists across a new Store, and then moderates", async () => {

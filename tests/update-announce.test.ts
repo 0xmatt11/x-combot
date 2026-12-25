@@ -364,6 +364,16 @@ describe("updater safety", () => {
     expect(peekNextRequest(dir)).toBeUndefined();
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  it("skips an invalid request and keeps the next valid one", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xcombot-req-"));
+    const requests = path.join(dir, "requests");
+    fs.mkdirSync(requests);
+    fs.writeFileSync(path.join(requests, "2026-12-09T00-00-00-000Z-bad.json"), "{");
+    writeRequest(dir, { id: "abc", action: "update-now", at: "2026-12-09T00:00:01.000Z", source: "chat" });
+    expect(nextTickTrigger(dir, false)).toEqual({ kind: "update-now" });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
 });
 
 describe("owner commands", () => {

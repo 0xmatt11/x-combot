@@ -269,6 +269,7 @@ describe("welcome catch-up poller", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "x-combot-welcome-"));
     dirs.push(dir);
     const store = new Store(path.join(dir, "bot.sqlite"));
+    store.authorizeChat(GROUP);
     const poller = new ChatPoller(
       {
         pullNew: async () => {
@@ -320,6 +321,7 @@ describe("welcome catch-up poller", () => {
     let now = 5_000;
     let pulls = 0;
     const store = new Store(":memory:");
+    store.authorizeChat(GROUP);
     const poller = new ChatPoller(
       {
         pullNew: async () => {
@@ -363,6 +365,7 @@ describe("welcome catch-up poller", () => {
     let now = 5_000;
     let pulls = 0;
     const store = new Store(":memory:");
+    store.authorizeChat(GROUP);
     const poller = new ChatPoller(
       {
         pullNew: async () => {

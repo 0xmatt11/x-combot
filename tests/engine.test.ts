@@ -1142,6 +1142,18 @@ describe("ModerationEngine", () => {
     expect(history.deleted_in_x_at).toBeTruthy();
     expect(store.lookupChatMessage("bob-help")?.sequenceId).toBe("12");
 
+    const loose = await engine.processEvent(
+      message({
+        id: "bob-hit",
+        senderId: bob.id,
+        text: "hit",
+        conversationId: chatId,
+        sequenceId: "16",
+      }),
+    );
+    expect(loose.muted).toBe(true);
+    expect(client.deleted).toContain("bob-hit");
+
     store.mute(chatId, owner.id, Date.now() + 60_000, "manual");
     await engine.processEvent(
       message({
@@ -1376,6 +1388,38 @@ describe("ModerationEngine", () => {
     expect(store.getWarnCount(groupId, bob.id)).toBe(0);
     expect(client.sent.some((row) => /flooding/i.test(row.text))).toBe(false);
     expect(floodEventCount(store)).toBe(0);
+  });
+
+  it("rejects a non-numeric warn limit and a warn limit below 1", async () => {
+    const { engine, client, store } = setup();
+    await engine.processEvent(
+      message({ id: "set-bad", senderId: owner.id, text: "!set warn_limit nope" }),
+    );
+    expect(client.sent.at(-1)?.text).toMatch(/Invalid value/);
+    expect(store.getSettings(groupId)?.warn_limit).toBeUndefined();
+    await engine.processEvent(
+      message({ id: "set-zero", senderId: owner.id, text: "!set warn_limit 0" }),
+    );
+    expect(store.getSettings(groupId)?.warn_limit).toBeUndefined();
+  });
+
+  it("retries a command after the reply send throws", async () => {
+    const { engine, client, store } = setup();
+    const send = client.sendMessage.bind(client);
+    let fail = true;
+    client.sendMessage = async (conversationId, text, caption) => {
+      if (fail) {
+        fail = false;
+        throw new Error("send failed");
+      }
+      return send(conversationId, text, caption);
+    };
+    await expect(
+      engine.processEvent(message({ id: "help-retry", senderId: alice.id, text: "!help" })),
+    ).rejects.toThrow(/send failed/);
+    expect(store.hasProcessed("help-retry")).toBe(false);
+    await engine.processEvent(message({ id: "help-retry", senderId: alice.id, text: "!help" }));
+    expect(client.sent.at(-1)?.text).toContain("Type !rules");
   });
 
   it("says that 0 disables flood in !settings", async () => {
