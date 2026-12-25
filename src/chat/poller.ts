@@ -762,6 +762,7 @@ export class ChatPoller {
     }
     let handledThrough: string | undefined;
     let failed = false;
+    let handlerError: unknown;
     const events = !watermark && pending
       ? pulled.events.filter((event) => eventMatchesRetry(event, pending))
       : pulled.events;
@@ -793,6 +794,7 @@ export class ChatPoller {
         }
       } catch (error) {
         failed = true;
+        handlerError = error;
         log.error(`Chat poll handler failed for ${conversationId} event=${event.id}`, error);
         break;
       }
@@ -807,10 +809,12 @@ export class ChatPoller {
       }
     } else if (!failed && pulled.watermarkId) {
       this.store.setWatermark(key, pulled.watermarkId);
-    } else if (failed && handledThrough) {
-      // A handler throw stops the batch. Keep the cursor on the last event that finished.
+    } else if (failed && handledThrough && decryptBoundaryAllows(events, handledThrough, pulled.watermarkId)) {
+      // A handler throw stops the batch. Keep the cursor on the last event that finished,
+      // but never past a ciphertext the service has not decrypted yet.
       this.store.setWatermark(key, handledThrough);
     }
+    if (failed && handlerError !== undefined && isApiBackoff(handlerError)) throw handlerError;
     return { sawNew: events.length > 0, seeded: !watermark && !failed };
   }
 
@@ -896,6 +900,24 @@ function eventAlreadyHandled(store: Store, event: DmEvent): boolean {
 function eventMatchesRetry(event: DmEvent, pending: ReadonlySet<string>): boolean {
   if (pending.has(event.id)) return true;
   return eventReplayKeys(event).some((key) => pending.has(key));
+}
+
+function eventCursorIds(event: DmEvent): string[] {
+  return [event.rawSequenceId, event.sequenceId, event.id].filter((id): id is string => Boolean(id));
+}
+
+/** True when `handledThrough` is at or before the decrypt watermark in this batch. */
+function decryptBoundaryAllows(
+  events: readonly DmEvent[],
+  handledThrough: string,
+  decryptWatermark: string | undefined,
+): boolean {
+  if (!decryptWatermark) return false;
+  const handledAt = events.findIndex((event) => eventCursorIds(event).includes(handledThrough));
+  const decryptAt = events.findIndex((event) => eventCursorIds(event).includes(decryptWatermark));
+  if (handledAt < 0) return false;
+  if (decryptAt < 0) return handledThrough === decryptWatermark;
+  return handledAt <= decryptAt;
 }
 
 function markEventHandled(store: Store, event: DmEvent): void {

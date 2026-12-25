@@ -159,20 +159,43 @@ function pinnedFetch(url: string, address: string, init: RequestInit): Promise<R
         },
       },
       (res) => {
+        const status = res.statusCode ?? 0;
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (typeof value === "string") headers.set(key, value);
+          else if (Array.isArray(value)) headers.set(key, value.join(", "));
+        }
+        const advertised = Number(res.headers["content-length"] ?? "");
+        if (Number.isFinite(advertised) && advertised > MAX_IMAGE_BYTES) {
+          res.resume();
+          resolve(new Response(null, { status, headers }));
+          return;
+        }
         const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("end", () => {
-          const headers = new Headers();
-          for (const [key, value] of Object.entries(res.headers)) {
-            if (typeof value === "string") headers.set(key, value);
-            else if (Array.isArray(value)) headers.set(key, value.join(", "));
+        let total = 0;
+        res.on("data", (chunk: Buffer) => {
+          total += chunk.byteLength;
+          if (total > MAX_IMAGE_BYTES) {
+            res.destroy();
+            req.destroy();
+            resolve(new Response(null, { status: 413, headers }));
+            return;
           }
-          resolve(
-            new Response(Buffer.concat(chunks), {
-              status: res.statusCode ?? 0,
-              headers,
-            }),
-          );
+          chunks.push(chunk);
+        });
+        res.on("error", reject);
+        res.on("end", () => {
+          try {
+            const bodyless = status === 204 || status === 205 || status === 304;
+            resolve(
+              new Response(bodyless ? null : Buffer.concat(chunks), {
+                status,
+                headers,
+              }),
+            );
+          } catch (error) {
+            reject(error);
+          }
         });
       },
     );

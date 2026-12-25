@@ -1422,6 +1422,29 @@ describe("ModerationEngine", () => {
     expect(client.sent.at(-1)?.text).toContain("Type !rules");
   });
 
+  it("does not add a second warning when the warn reply is retried", async () => {
+    const { engine, client, store } = setup();
+    const send = client.sendMessage.bind(client);
+    let fail = true;
+    client.sendMessage = async (conversationId, text, caption) => {
+      if (fail) {
+        fail = false;
+        throw new Error("send failed");
+      }
+      return send(conversationId, text, caption);
+    };
+    await expect(
+      engine.processEvent(
+        message({ id: "warn-retry", senderId: owner.id, text: "!warn @alice spam" }),
+      ),
+    ).rejects.toThrow(/send failed/);
+    expect(store.getWarnCount(groupId, alice.id)).toBe(1);
+    await engine.processEvent(
+      message({ id: "warn-retry", senderId: owner.id, text: "!warn @alice spam" }),
+    );
+    expect(store.getWarnCount(groupId, alice.id)).toBe(1);
+  });
+
   it("says that 0 disables flood in !settings", async () => {
     const enabled = setup();
     await enabled.engine.processEvent(

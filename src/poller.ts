@@ -10,6 +10,10 @@ const WATERMARK_KEY = "dm_events";
 export class Poller {
   private stopped = false;
   private timer: NodeJS.Timeout | undefined;
+  /** Continues a DM page walk when the watermark was past this poll's page budget. */
+  private catchup:
+    | { watermark: string; token: string; events: DmEvent[] }
+    | undefined;
 
   constructor(
     private readonly client: XClient,
@@ -86,7 +90,7 @@ export class Poller {
       } catch (error) {
         log.error(`DM poll handler failed for event=${event.id}`, error);
         if (handledThrough) this.store.setWatermark(WATERMARK_KEY, handledThrough);
-        return;
+        throw error;
       }
     }
 
@@ -98,20 +102,27 @@ export class Poller {
   private async listUntilWatermark(
     watermark: string | undefined,
   ): Promise<{ events: DmEvent[]; found: boolean; more: boolean }> {
-    const events: DmEvent[] = [];
-    let token: string | undefined;
+    const saved = watermark && this.catchup?.watermark === watermark ? this.catchup : undefined;
+    if (!saved) this.catchup = undefined;
+    const events: DmEvent[] = saved ? [...saved.events] : [];
+    let token = saved?.token;
     for (let page = 0; page < 8; page += 1) {
       const listed = await this.client.listDmEvents({
         maxResults: this.maxResults,
         paginationToken: token,
       });
       events.push(...listed.events);
-      if (!watermark || watermark === "empty" || listed.events.some((event) => event.id === watermark)) {
+      if (!watermark || watermark === "empty" || events.some((event) => event.id === watermark)) {
+        this.catchup = undefined;
         return { events, found: true, more: false };
       }
       token = listed.nextToken;
-      if (!token) return { events, found: false, more: false };
+      if (!token) {
+        this.catchup = undefined;
+        return { events, found: false, more: false };
+      }
     }
+    if (watermark && token) this.catchup = { watermark, token, events };
     return { events, found: false, more: Boolean(token) };
   }
 }

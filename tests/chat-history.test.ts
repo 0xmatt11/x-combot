@@ -831,6 +831,13 @@ describe("chat history in the engine", () => {
     expect(log.listMessages(GROUP).map((row) => row.message_id)).toEqual(["kept"]);
     expect(log.backfillOf(GROUP)).toMatchObject({ cursor: null, done: false, pages: 0 });
   });
+
+  it("does not treat an unauthorized history row as a completed backfill page", async () => {
+    const { engine, log } = setup();
+    engine.noteChatForHistory(OTHER);
+    expect(await engine.backfillChatHistory()).toBe(false);
+    expect(log.backfillOf(OTHER)?.done).toBe(false);
+  });
 });
 
 describe("chat history backfill on the poller", () => {

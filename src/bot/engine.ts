@@ -1087,12 +1087,15 @@ export class ModerationEngine {
           if (settings.attemptDeleteOnFlood) {
             await this.tryDelete(event.id, actions, event);
           }
-          this.store.mute(
-            event.conversationId,
-            senderId,
-            nowMs + settings.floodMuteMs,
-            "flood",
-          );
+          if (!this.mutationApplied(event, "flood")) {
+            this.store.mute(
+              event.conversationId,
+              senderId,
+              nowMs + settings.floodMuteMs,
+              "flood",
+            );
+            this.markMutation(event, "flood");
+          }
           this.noteMute(
             event.conversationId,
             this.config.botUserId,
@@ -1937,6 +1940,18 @@ export class ModerationEngine {
     for (const key of eventReplayKeys(event)) this.store.clearProcessed(key);
     const leaveKey = event.eventType === "ParticipantsLeave" ? leaveReplayKey(event) : undefined;
     if (leaveKey) this.store.clearProcessed(leaveKey);
+  }
+
+  private mutationKey(event: DmEvent, kind: string): string {
+    return `applied:${kind}:${event.id}`;
+  }
+
+  private mutationApplied(event: DmEvent, kind: string): boolean {
+    return this.store.hasProcessed(this.mutationKey(event, kind));
+  }
+
+  private markMutation(event: DmEvent, kind: string): void {
+    this.store.markProcessed(this.mutationKey(event, kind), event.createdAt);
   }
 
   /** Index every id this message is known by, so a later +/− can find the author. */
@@ -3769,8 +3784,11 @@ export class ModerationEngine {
           target,
         );
         const kickUntil = Date.now() + settings.autoMuteMs;
-        this.store.mute(conversationId, target.id, kickUntil, "kick-unavailable");
-        this.noteMute(conversationId, senderId, target.id, kickUntil, "kick");
+        if (!this.mutationApplied(event, "kick")) {
+          this.store.mute(conversationId, target.id, kickUntil, "kick-unavailable");
+          this.noteMute(conversationId, senderId, target.id, kickUntil, "kick");
+          this.markMutation(event, "kick");
+        }
         this.recordAudit({
           conversationId,
           actorId: senderId,
@@ -3797,8 +3815,11 @@ export class ModerationEngine {
         if (!target) return;
         const minutes = command.minutes && command.minutes > 0 ? command.minutes : DEFAULT_MUTE_MINUTES;
         const until = Date.now() + minutes * 60_000;
-        this.store.mute(conversationId, target.id, until, "manual");
-        this.noteMute(conversationId, senderId, target.id, until, "manual");
+        if (!this.mutationApplied(event, "mute")) {
+          this.store.mute(conversationId, target.id, until, "manual");
+          this.noteMute(conversationId, senderId, target.id, until, "manual");
+          this.markMutation(event, "mute");
+        }
         actions.muted = true;
         await this.reply(
           conversationId,
@@ -3914,7 +3935,10 @@ export class ModerationEngine {
           );
           return;
         }
-        this.store.patchSettings(conversationId, patch);
+        if (!this.mutationApplied(event, "set")) {
+          this.store.patchSettings(conversationId, patch);
+          this.markMutation(event, "set");
+        }
         await this.reply(conversationId, `Updated ${command.key}.`, actions);
         return;
       }
@@ -5416,7 +5440,10 @@ export class ModerationEngine {
     actions: EngineActions,
     user?: XUser,
   ): Promise<number> {
-    const count = this.store.addWarn(event.conversationId, userId, adminId, reason);
+    const count = this.mutationApplied(event, "warn")
+      ? this.store.getWarnCount(event.conversationId, userId)
+      : this.store.addWarn(event.conversationId, userId, adminId, reason);
+    if (!this.mutationApplied(event, "warn")) this.markMutation(event, "warn");
     actions.warned = true;
     this.recordAudit({
       conversationId: event.conversationId,
@@ -5435,8 +5462,11 @@ export class ModerationEngine {
     );
     if (count >= settings.warnLimit) {
       const until = Date.now() + settings.autoMuteMs;
-      this.store.mute(event.conversationId, userId, until, "warn-limit");
-      this.noteMute(event.conversationId, adminId, userId, until, "warn-limit");
+      if (!this.mutationApplied(event, "warn-mute")) {
+        this.store.mute(event.conversationId, userId, until, "warn-limit");
+        this.noteMute(event.conversationId, adminId, userId, until, "warn-limit");
+        this.markMutation(event, "warn-mute");
+      }
       actions.muted = true;
       await this.reply(
         event.conversationId,
@@ -5903,7 +5933,7 @@ export class ModerationEngine {
     if (!next) return false;
     if (isChatGroupId(next.conversationId) && !this.store.isChatAuthorized(next.conversationId)) {
       this.chatHistory.touchBackfill(next.conversationId);
-      return true;
+      return false;
     }
     let page: { events: DmEvent[]; nextToken?: string; decryptIncomplete?: boolean };
     try {
@@ -5981,7 +6011,7 @@ export class ModerationEngine {
     }
     if (isChatGroupId(next.conversationId) && !this.store.isChatAuthorized(next.conversationId)) {
       this.chatHistory.touchMediaBackfill(next.conversationId);
-      return true;
+      return false;
     }
     let page: { events: DmEvent[]; nextToken?: string; decryptIncomplete?: boolean };
     try {

@@ -707,11 +707,18 @@ export class Store {
     windowMs: number,
   ): number {
     const write = this.db.transaction(() => {
-      this.db
+      const seen = this.db
         .prepare(
-          "INSERT INTO flood_events (conversation_id, user_id, event_id, ts_ms) VALUES (?, ?, ?, ?)",
+          "SELECT 1 FROM flood_events WHERE conversation_id = ? AND user_id = ? AND event_id = ?",
         )
-        .run(conversationId, userId, eventId, tsMs);
+        .get(conversationId, userId, eventId);
+      if (!seen) {
+        this.db
+          .prepare(
+            "INSERT INTO flood_events (conversation_id, user_id, event_id, ts_ms) VALUES (?, ?, ?, ?)",
+          )
+          .run(conversationId, userId, eventId, tsMs);
+      }
       this.db
         .prepare(
           "DELETE FROM flood_events WHERE conversation_id = ? AND user_id = ? AND ts_ms < ?",
