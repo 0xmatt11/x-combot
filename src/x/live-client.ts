@@ -1,3 +1,4 @@
+import { assertArchiveWriteAllowed } from "../archive-mode.js";
 import { classicDmLinkSignals } from "../bot/linkroast.js";
 import { log } from "../log.js";
 import { memberIdsFromConversation, normalizePublicKeys, type RemotePublicKey } from "../chat/wire.js";
@@ -752,6 +753,8 @@ export class LiveXClient implements XClient {
       bearer?: string;
     } = {},
   ): Promise<T> {
+    const method = options.method ?? "GET";
+    assertArchiveWriteAllowed(method, pathname);
     const appBearer = options.bearer?.trim();
     if (!appBearer) {
       await this.ensureFreshToken();
@@ -765,7 +768,7 @@ export class LiveXClient implements XClient {
       Authorization: `Bearer ${appBearer || this.tokens.accessToken}`,
     };
     const init: RequestInit = {
-      method: options.method ?? "GET",
+      method,
       headers,
     };
     if (options.form) {
@@ -796,7 +799,7 @@ export class LiveXClient implements XClient {
       } catch {
         if (!response.ok) {
           const error = new Error(
-            `X API ${options.method ?? "GET"} ${pathname} -> ${response.status}: ${text.slice(0, 500)}`,
+            `X API ${method} ${pathname} -> ${response.status}: ${text.slice(0, 500)}`,
           ) as ApiError;
           error.status = response.status;
           throw error;
@@ -805,7 +808,7 @@ export class LiveXClient implements XClient {
     }
     if (!response.ok) {
       const error = new Error(
-        `X API ${options.method ?? "GET"} ${pathname} -> ${response.status}: ${text.slice(0, 500)}`,
+        `X API ${method} ${pathname} -> ${response.status}: ${text.slice(0, 500)}`,
       ) as ApiError;
       error.status = response.status;
       error.body = body;
@@ -819,10 +822,12 @@ export class LiveXClient implements XClient {
    * Does not parse JSON and does not log the bytes.
    */
   private async requestBytes(pathname: string, maxBytes?: number, retryAuth = true): Promise<Uint8Array> {
+    const method = "GET";
+    assertArchiveWriteAllowed(method, pathname);
     await this.ensureFreshToken();
     const url = new URL(pathname, API_BASE);
     const response = await fetchWithTransientRetry(url, {
-      method: "GET",
+      method,
       headers: { Authorization: `Bearer ${this.tokens.accessToken}` },
     }, { timeoutMs: API_FETCH_BYTES_TIMEOUT_MS });
     if (response.status === 401 && retryAuth) {
@@ -1083,8 +1088,10 @@ export function normalizeClassicDmEvent(raw: RawDmEvent, users: Map<string, XUse
 }
 
 /**
- * Read a response body, stopping once it passes `maxBytes`.
- * A declared Content-Length over the cap is refused before the body is kept.
+ * Read a response body in chunks.
+ * A declared Content-Length over `maxBytes` is refused before the body is kept.
+ * Unset `maxBytes` still streams, then returns the whole body. Decrypt needs
+ * those bytes in memory; the file is written only after decrypt.
  */
 async function readLimitedBytes(response: Response, maxBytes: number | undefined): Promise<Uint8Array> {
   const declared = contentLengthOf(response);
@@ -1092,7 +1099,7 @@ async function readLimitedBytes(response: Response, maxBytes: number | undefined
     await response.body?.cancel().catch(() => undefined);
     throw mediaCapError(declared, maxBytes);
   }
-  if (maxBytes === undefined || !response.body) {
+  if (!response.body) {
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (maxBytes !== undefined && bytes.byteLength > maxBytes) throw mediaCapError(bytes.byteLength, maxBytes);
     return bytes;
@@ -1106,7 +1113,7 @@ async function readLimitedBytes(response: Response, maxBytes: number | undefined
       if (done) break;
       if (!value || value.byteLength === 0) continue;
       total += value.byteLength;
-      if (total > maxBytes) {
+      if (maxBytes !== undefined && total > maxBytes) {
         await reader.cancel().catch(() => undefined);
         throw mediaCapError(total, maxBytes);
       }

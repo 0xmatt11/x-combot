@@ -80,6 +80,17 @@ export function nextWatermarkId(
   return cursor !== current ? cursor : undefined;
 }
 
+/** Events on the newest page that are newer than the stored watermark. */
+export function newerOnNewestPage(
+  page: RawChatEventsPage | undefined,
+  watermarkId: string,
+): RawChatEvent[] {
+  if (!page) return [];
+  const ids = (page.data ?? []).map((event) => event.id).filter((id): id is string => Boolean(id));
+  const onPage = watermarkId === "empty" || ids.includes(watermarkId);
+  return rawEventsAfterWatermark([page], onPage ? watermarkId : "empty");
+}
+
 function firstString(...values: Array<string | undefined>): string | undefined {
   for (const value of values) {
     if (value) return value;

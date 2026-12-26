@@ -118,6 +118,12 @@ export interface ChatPollerOptions {
    */
   historyBackfill?: boolean;
   /**
+   * Archive-only records every group this account can read. Unauthorized
+   * groups stay on the normal poll interval. The posting bot still waits a
+   * minute between polls of a group that has not sent `!auth`.
+   */
+  archiveOnly?: boolean;
+  /**
    * After the transcript walk is idle, fetch one older events page and save
    * attachments that were stored before media backup. Off in tests.
    * Production turns it on with CHAT_MEDIA_BACKFILL_ENABLED.
@@ -194,6 +200,7 @@ export class ChatPoller {
   private readonly lastActiveAt = new Map<string, number>();
   private readonly historyBackfill: boolean;
   private readonly mediaBackfill: boolean;
+  private readonly archiveOnly: boolean;
   private readonly pollConcurrency: number;
   private readonly onPollTiming?: ChatPollerOptions["onPollTiming"];
   private readonly onChatActivity?: (atMs: number) => void;
@@ -240,6 +247,7 @@ export class ChatPoller {
     this.clock = options.now ?? (() => Date.now());
     this.historyBackfill = options.historyBackfill === true;
     this.mediaBackfill = options.mediaBackfill === true;
+    this.archiveOnly = options.archiveOnly === true;
     const concurrency = options.pollConcurrency ?? DEFAULT_CHAT_POLL_CONCURRENCY;
     this.pollConcurrency = Math.min(
       MAX_CHAT_POLL_CONCURRENCY,
@@ -534,7 +542,7 @@ export class ChatPoller {
     const now = this.clock();
     return [...this.ids].filter((id) => {
       if (this.chat.isConversationInaccessible?.(id)) return false;
-      if (this.store.isChatAuthorized(id)) return true;
+      if (this.archiveOnly || this.store.isChatAuthorized(id)) return true;
       const last = this.unauthorizedPolledAt.get(id);
       return last === undefined || now - last >= UNAUTHORIZED_POLL_MS;
     });

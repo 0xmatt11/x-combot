@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type Database from "better-sqlite3";
+import { mergeArchiveStoredText, textWithArchiveAttachments } from "./archive-links.js";
 import { unlinkStoredChatMedia } from "../chat/media-backup.js";
 import { log } from "../log.js";
 import type { ChatTurn } from "../llm/context.js";
@@ -64,6 +65,11 @@ export interface ChatHistoryOptions {
   includeDeleted?: boolean;
   /** Tests use this to exercise the LIKE search when FTS5 is compiled in. */
   forceLike?: boolean;
+  /**
+   * Archive-only. Copy shared-post, link, and card URLs into stored text.
+   * Unset leaves the caption exactly as X sent it.
+   */
+  archiveLinks?: boolean;
 }
 
 export interface ChatHistoryMessageRow {
@@ -128,6 +134,8 @@ export interface MediaBackfillCounts {
   saved: number;
   pending: number;
   failed: number;
+  /** Over the configured size cap. Not used when archive-only keeps every file. */
+  skipped: number;
   noHash: number;
   unavailable: number;
 }
@@ -260,6 +268,13 @@ export function ensureChatHistorySchema(db: Database.Database): { fts: boolean }
     CREATE INDEX IF NOT EXISTS idx_chat_history_media_message
       ON chat_history_media (conversation_id, message_id);
 
+    CREATE TABLE IF NOT EXISTS chat_link_refill (
+      conversation_id TEXT PRIMARY KEY,
+      cursor TEXT,
+      done INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS chat_media_backfill (
       conversation_id TEXT PRIMARY KEY,
       cursor TEXT,
@@ -278,6 +293,7 @@ export function ensureChatHistorySchema(db: Database.Database): { fts: boolean }
   ensureColumn(db, "chat_history_media", "declared_bytes", "INTEGER");
   ensureColumn(db, "chat_history_media", "message_ts", "TEXT");
   ensureColumn(db, "chat_history_media", "encoded_event", "TEXT");
+  ensureColumn(db, "chat_history_media", "content_sha256", "TEXT");
   // Rows written before this column existed are finished files.
   ensureColumn(db, "chat_history_media", "status", "TEXT NOT NULL DEFAULT 'saved'");
   ensureColumn(db, "chat_media_backfill", "undecrypted_attempts", "INTEGER NOT NULL DEFAULT 0");
@@ -326,6 +342,7 @@ export class ChatHistory {
   private readonly maxMessages: number;
   private readonly maxDays: number;
   private readonly fts: boolean;
+  private readonly archiveLinks: boolean;
   private readonly db: Database.Database;
 
   constructor(db: Database.Database, options: ChatHistoryOptions = {}) {
@@ -334,6 +351,7 @@ export class ChatHistory {
     this.includeDeleted = options.includeDeleted !== false;
     this.maxMessages = normalizeCap(options.maxMessages ?? DEFAULT_CHAT_HISTORY_MAX_MESSAGES);
     this.maxDays = normalizeCap(options.maxDays ?? DEFAULT_CHAT_HISTORY_MAX_DAYS);
+    this.archiveLinks = options.archiveLinks === true;
     const ftsReady = this.enabled
       ? ensureChatHistorySchema(db).fts
       : schemaReady.has(db) && ftsPresent(db);
@@ -357,7 +375,8 @@ export class ChatHistory {
       return { messages: 0, membership };
     }
     if (event.eventType !== "MessageCreate") return empty;
-    const inserted = this.appendMessage(event, senderLabel);
+    const recorded = this.archiveLinks ? withArchiveLinkText(event) : event;
+    const inserted = this.appendMessage(recorded, senderLabel);
     this.ensureBackfill(event.conversationId);
     return { messages: inserted ? 1 : 0, membership: 0 };
   }
@@ -946,6 +965,7 @@ export class ChatHistory {
       saved: 0,
       pending: 0,
       failed: 0,
+      skipped: 0,
       noHash: 0,
       unavailable: 0,
     };
@@ -964,6 +984,7 @@ export class ChatHistory {
       if (row.status === "saved") counts.saved = row.n;
       else if (row.status === "pending") counts.pending = row.n;
       else if (row.status === "failed") counts.failed = row.n;
+      else if (row.status === "skipped") counts.skipped = row.n;
       else if (row.status === "no_hash") counts.noHash = row.n;
       else if (row.status === "unavailable") counts.unavailable = row.n;
     }
@@ -1090,7 +1111,7 @@ export class ChatHistory {
     conversationId: string,
     messageId: string,
     ordinal: number,
-  ): "saved" | "pending" | "failed" | "no_hash" | "unavailable" | "none" {
+  ): "saved" | "pending" | "failed" | "skipped" | "no_hash" | "unavailable" | "none" {
     if (!this.enabled || !mediaTable(this.db)) return "none";
     const row = this.db
       .prepare(
@@ -1100,6 +1121,7 @@ export class ChatHistory {
       .get(conversationId, messageId, ordinal) as { path?: string | null; status?: string | null } | undefined;
     if (!row) return "none";
     if (row.status === "failed") return "failed";
+    if (row.status === "skipped") return "skipped";
     if (row.status === "no_hash") return "no_hash";
     if (row.status === "unavailable") return "unavailable";
     if (row.path && row.path.trim()) return "saved";
@@ -1203,16 +1225,33 @@ export class ChatHistory {
       );
   }
 
+  /**
+   * Over the size cap. A restart does not pick it up.
+   * Archive-only mode does not use a cap, so this status stays at zero there.
+   */
+  markMediaSkipped(conversationId: string, messageId: string, ordinal: number): void {
+    this.markMediaStatus(conversationId, messageId, ordinal, "skipped");
+  }
+
   /** A download that will not succeed later. A restart does not pick it up. */
   markMediaFailed(conversationId: string, messageId: string, ordinal: number): void {
+    this.markMediaStatus(conversationId, messageId, ordinal, "failed");
+  }
+
+  private markMediaStatus(
+    conversationId: string,
+    messageId: string,
+    ordinal: number,
+    status: "failed" | "skipped",
+  ): void {
     if (!this.enabled || !mediaTable(this.db)) return;
     this.db
       .prepare(
         `UPDATE chat_history_media
-         SET status = 'failed'
+         SET status = ?
          WHERE conversation_id = ? AND message_id = ? AND ordinal = ? AND status = 'pending'`,
       )
-      .run(conversationId, messageId, ordinal);
+      .run(status, conversationId, messageId, ordinal);
   }
 
   /** Paths saved for one message, in attachment order. */
@@ -1242,6 +1281,8 @@ export class ChatHistory {
     kind: string;
     path: string;
     bytes?: number;
+    /** SHA-256 of the plaintext file. The X download key stays in `media_hash_key`. */
+    contentSha256?: string;
   }): void {
     if (!this.enabled) return;
     ensureChatHistorySchema(this.db);
@@ -1250,11 +1291,13 @@ export class ChatHistory {
     this.db
       .prepare(
         `INSERT INTO chat_history_media (
-           conversation_id, message_id, ordinal, media_hash_key, kind, path, bytes, status, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'saved', ?)
+           conversation_id, message_id, ordinal, media_hash_key, kind, path, bytes,
+           content_sha256, status, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'saved', ?)
          ON CONFLICT(conversation_id, message_id, ordinal) DO UPDATE SET
            path = excluded.path,
            bytes = excluded.bytes,
+           content_sha256 = COALESCE(excluded.content_sha256, chat_history_media.content_sha256),
            status = 'saved',
            media_hash_key = COALESCE(chat_history_media.media_hash_key, excluded.media_hash_key),
            kind = excluded.kind
@@ -1268,6 +1311,7 @@ export class ChatHistory {
         input.kind,
         pathText,
         input.bytes ?? null,
+        input.contentSha256?.trim() || null,
         new Date().toISOString(),
       );
   }
@@ -1546,7 +1590,7 @@ export class ChatHistory {
     ) {
       sequenceId = incoming.rawSequenceId;
     }
-    let text = existing.text;
+    let text = this.archiveLinks ? mergeArchiveStoredText(existing.text, incoming.text) : existing.text;
     let original = existing.original_text;
     if (existing.edited && !original && incoming.text && incoming.text !== existing.text) {
       original = incoming.text;
@@ -1583,7 +1627,79 @@ export class ChatHistory {
         incoming.media,
         existing.id,
       );
+    if (text !== existing.text) {
+      this.reindexFts(
+        existing.id,
+        text,
+        original ? `${original}\n${text}` : text,
+        label,
+      );
+    }
     this.applyTombstone(incoming.conversationId, existing.id, incoming.keys);
+  }
+
+  /**
+   * Fill attachment URLs into an existing row. Does not insert a new message.
+   * Returns true when the stored text changed.
+   */
+  fillArchiveAttachmentText(event: DmEvent, options?: { blankOnly?: boolean }): boolean {
+    if (!this.enabled || event.eventType !== "MessageCreate" || !event.conversationId || !event.id) {
+      return false;
+    }
+    const row = this.findRow(event.conversationId, aliasKeys(event));
+    if (!row) return false;
+    if (options?.blankOnly && row.text.trim()) return false;
+    const base = row.text.trim() ? row.text : (event.text ?? "");
+    const next = textWithArchiveAttachments(base, event.linkSignals);
+    if (next === row.text) return false;
+    this.db.prepare("UPDATE chat_history_messages SET text = ? WHERE id = ?").run(next, row.id);
+    this.reindexFts(
+      row.id,
+      next,
+      row.original_text ? `${row.original_text}\n${next}` : next,
+      row.sender_label,
+    );
+    return true;
+  }
+
+  /** Saved older-page token for `history:refill-links`. Null cursor means start at the newest page. */
+  linkRefillCursor(conversationId: string): { cursor: string | null; done: boolean } | undefined {
+    if (!this.enabled || !conversationId) return undefined;
+    ensureChatHistorySchema(this.db);
+    const row = this.db
+      .prepare("SELECT cursor, done FROM chat_link_refill WHERE conversation_id = ?")
+      .get(conversationId) as { cursor: string | null; done: number } | undefined;
+    if (!row) return undefined;
+    return { cursor: row.cursor, done: row.done === 1 };
+  }
+
+  saveLinkRefillCursor(conversationId: string, cursor: string | null, done: boolean, nowIso = new Date().toISOString()): void {
+    if (!this.enabled || !conversationId) return;
+    ensureChatHistorySchema(this.db);
+    this.db
+      .prepare(
+        `INSERT INTO chat_link_refill (conversation_id, cursor, done, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(conversation_id) DO UPDATE SET
+           cursor = excluded.cursor,
+           done = excluded.done,
+           updated_at = excluded.updated_at`,
+      )
+      .run(conversationId, cursor, done ? 1 : 0, nowIso);
+  }
+
+  /** Conversations that still have a message with blank text. */
+  listBlankTextConversationIds(): string[] {
+    if (!this.enabled) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT conversation_id
+         FROM chat_history_messages
+         WHERE trim(text) = ''
+         ORDER BY conversation_id`,
+      )
+      .all() as { conversation_id: string }[];
+    return rows.map((row) => row.conversation_id);
   }
 
   private applyEdit(event: DmEvent): void {
@@ -2110,6 +2226,12 @@ function millisOf(value: string | undefined): number | null {
 function labelOf(user: XUser | undefined, userId?: string, explicit?: string): string {
   if (explicit && explicit !== "someone") return explicit;
   return displayName(user, userId);
+}
+
+function withArchiveLinkText(event: DmEvent): DmEvent {
+  const text = textWithArchiveAttachments(event.text, event.linkSignals);
+  if (text === (event.text ?? "")) return event;
+  return { ...event, text };
 }
 
 function aliasKeys(event: DmEvent): string[] {

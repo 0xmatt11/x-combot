@@ -2,7 +2,7 @@
 
 Placeholder paths only. Point the unit at the checkout on that machine.
 
-`x-combot.service` runs `scripts/run-live.sh`. That script is the bot's respawner: it restarts after a crash, waits on exit 75 for a new login, and **exits on SIGTERM** instead of starting a second bot. systemd should use `Restart=on-failure` so it restarts the supervisor only when the supervisor itself dies. Do not add another loop that starts the bot beside this one.
+Leave `ARCHIVE_ONLY` unset on this unit. A second checkout can set it to archive one account without posting. `x-combot.service` runs `scripts/run-live.sh`. That script is the bot's respawner: it restarts after a crash, waits on exit 75 for a new login, and **exits on SIGTERM** instead of starting a second bot. systemd should use `Restart=on-failure` so it restarts the supervisor only when the supervisor itself dies. Do not add another loop that starts the bot beside this one.
 
 `scripts/x-combot.service` is an example. Copy it, replace `/path/to/x-combot`, then:
 

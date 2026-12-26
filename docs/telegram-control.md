@@ -2,7 +2,7 @@
 
 Private menu for the owner. It does not listen on a port. It long-polls the Telegram Bot API (`getUpdates`) over outbound HTTPS. A webhook is not registered.
 
-The panel is off when `TELEGRAM_CONTROL_BOT_TOKEN` is unset. Alerts then use `TELEGRAM_ALERT_BOT_TOKEN` and `TELEGRAM_ALERT_CHAT_ID` if both are set. When the control token is set, alerts go to the allowed users through that bot.
+`ARCHIVE_ONLY=true` does not start this panel or operator alerts, even when the tokens are set. The panel is off when `TELEGRAM_CONTROL_BOT_TOKEN` is unset. Alerts then use `TELEGRAM_ALERT_BOT_TOKEN` and `TELEGRAM_ALERT_CHAT_ID` if both are set. When the control token is set, alerts go to the allowed users through that bot.
 
 Do not commit tokens, numeric ids, or hostnames. Put them only in the environment. `.env.example` has placeholders.
 
