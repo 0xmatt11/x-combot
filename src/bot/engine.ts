@@ -846,7 +846,11 @@ export class ModerationEngine {
     // command they did not type into !ask and !purge.
     if (!options?.queueRun) {
       this.purgeMemory.remember(event);
-      if (!event.conversationId || this.chatMayAct(event.conversationId)) {
+      if (
+        this.archiveOnly ||
+        !event.conversationId ||
+        this.chatMayAct(event.conversationId)
+      ) {
         this.recordChatHistory(event);
       }
     }
@@ -5951,7 +5955,11 @@ export class ModerationEngine {
     if (this.historyBackoff.active(nowMs)) return false;
     const next = this.chatHistory.nextBackfill();
     if (!next) return false;
-    if (isChatGroupId(next.conversationId) && !this.store.isChatAuthorized(next.conversationId)) {
+    if (
+      !this.archiveOnly &&
+      isChatGroupId(next.conversationId) &&
+      !this.store.isChatAuthorized(next.conversationId)
+    ) {
       this.chatHistory.touchBackfill(next.conversationId);
       return false;
     }
@@ -6029,7 +6037,11 @@ export class ModerationEngine {
       next = this.chatHistory.nextMediaBackfill();
       if (!next) return false;
     }
-    if (isChatGroupId(next.conversationId) && !this.store.isChatAuthorized(next.conversationId)) {
+    if (
+      !this.archiveOnly &&
+      isChatGroupId(next.conversationId) &&
+      !this.store.isChatAuthorized(next.conversationId)
+    ) {
       this.chatHistory.touchMediaBackfill(next.conversationId);
       return false;
     }

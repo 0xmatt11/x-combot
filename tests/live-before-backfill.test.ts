@@ -61,7 +61,7 @@ describe("live poll before history backfill", () => {
     stores.length = 0;
   });
 
-  it("stores later events when an older one throws, then backs off before backfill", async () => {
+  it("stops at an event whose handler throws, leaves the cursor, then backfills", async () => {
     const store = new Store(":memory:");
     stores.push(store);
     store.setWatermark(watermarkKey(GROUP), "old");
@@ -97,8 +97,8 @@ describe("live poll before history backfill", () => {
     pollers.push(poller);
     await poller.tick();
     expect(pullNew).toHaveBeenCalledWith(GROUP, "old", 50);
-    expect(applied).toEqual(["new"]);
-    expect(store.getWatermark(watermarkKey(GROUP))).toBe("new");
+    expect(applied).toEqual([]);
+    expect(store.getWatermark(watermarkKey(GROUP))).toBe("old");
     expect(backfill).toBe(1);
   });
 });

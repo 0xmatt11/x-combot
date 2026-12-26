@@ -622,6 +622,7 @@ async function main(): Promise<void> {
           wakeMaxGroups: env.chatWakeMaxGroups,
           historyBackfill: plan.historyBackfill,
           mediaBackfill: plan.mediaBackfill,
+          archiveOnly: plan.archiveOnly,
           pollConcurrency: loadChatPollConcurrency(),
           onPollTiming: (timing) => {
             streamLiveness.lastPollAt = timing.startedAt;

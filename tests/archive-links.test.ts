@@ -211,8 +211,11 @@ describe("archive engine link text", () => {
     await archive.processEvent(event);
     await live.processEvent(event);
     expect(storedText(archiveStore, "eng-1")).toBe(archiveStatusUrl(POST));
-    expect(storedText(liveStore, "eng-1")).toBe("");
+    expect(rowCount(liveStore, "eng-1")).toBe(0);
     expect(archiveStore.db.prepare("SELECT COUNT(*) AS n FROM chat_history_messages").get()).toEqual({ n: 1 });
+    liveStore.authorizeChat(GROUP);
+    await live.processEvent(postEvent("eng-2"));
+    expect(storedText(liveStore, "eng-2")).toBe("");
     archiveStore.close();
     liveStore.close();
   });
