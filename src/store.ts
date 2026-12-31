@@ -1140,6 +1140,35 @@ export class Store {
     return rows.map((row) => this.trollTargetFromRow(row));
   }
 
+  /**
+   * One enabled person in this conversation whose stored handle matches.
+   * Comparison is case-insensitive and ignores a leading `@`.
+   */
+  getTrollTargetByUsername(conversationId: string, username: string): TrollTarget | undefined {
+    const handle = username.replace(/^@/, "").trim();
+    if (!handle) return undefined;
+    const row = this.db
+      .prepare(
+        `SELECT user_id, username, last_ms, roast_next
+         FROM troll_targets
+         WHERE conversation_id = ?
+           AND username IS NOT NULL
+           AND lower(username) = lower(?)
+         ORDER BY rowid ASC
+         LIMIT 1`,
+      )
+      .get(conversationId, handle) as
+      | {
+          user_id: string;
+          username: string | null;
+          last_ms: number;
+          roast_next: number;
+        }
+      | undefined;
+    if (!row) return undefined;
+    return this.trollTargetFromRow(row);
+  }
+
   /** One enabled person in this conversation, if they are on the list. */
   getTrollTarget(conversationId: string, userId: string): TrollTarget | undefined {
     const row = this.db

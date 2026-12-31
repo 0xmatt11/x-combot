@@ -44,7 +44,7 @@ help: |
   Commands. / works like !. Your command deletes after 15 minutes; the reply stays. A muted member's new messages are deleted right away, even when they cannot be decrypted, and commands are not run. A mute with no duration lasts 6 hours. Older messages stay. Admin commands: !admin. Owner updates (!version, !update, !rollback, !updates, !announce) are owner-only and listed by !admin.
 
   Fun
-  !troll @user — add them to this chat's troll list. More than one can be on it. !troll all roasts anyone who talks here. !troll shows troll-all and who is enabled. !untroll @user removes them. !untroll all clears the list and troll-all (!untroll clear). A reply to the bot, @bot, or a !request answer is not roasted
+  !troll @user — add them to this chat's troll list. More than one can be on it. !troll all roasts anyone who talks here. !troll shows troll-all and who is enabled. !untroll @user or !troll off @user removes them (!troll @user off). !untroll all or !troll off all clears the list and troll-all (!untroll clear). A reply to the bot, @bot, or a !request answer is not roasted
   !roast @user — one dunk. Does not turn on !troll
   !darwin — one cartoon how-they-went-out bit. Looney physics only
   !lastwords — one dramatic or dumb last line

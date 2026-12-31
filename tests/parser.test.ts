@@ -523,6 +523,41 @@ describe("parseCommand !troll", () => {
       target: { raw: "@alice", username: "alice" },
     });
     expect(parseCommand("!TROLL off")).toEqual({ name: "troll", off: true });
+    expect(parseCommand("!troll off @bob")).toEqual({
+      name: "untroll",
+      target: { raw: "@bob", username: "bob" },
+    });
+    expect(parseCommand("!troll @bob off")).toEqual({
+      name: "untroll",
+      target: { raw: "@bob", username: "bob" },
+    });
+    expect(parseCommand("/troll off @alice")).toEqual({
+      name: "untroll",
+      target: { raw: "@alice", username: "alice" },
+    });
+    expect(parseCommand("!TROLL OFF @Bob")).toEqual({
+      name: "untroll",
+      target: { raw: "@Bob", username: "Bob" },
+    });
+    expect(parseCommand("!troll off Bobby Tables")).toEqual({
+      name: "untroll",
+      target: { raw: "Bobby Tables" },
+    });
+    expect(parseCommand("!troll Bobby Tables off")).toEqual({
+      name: "untroll",
+      target: { raw: "Bobby Tables" },
+    });
+    expect(parseCommand("!troll off 1712950172873809920")).toEqual({
+      name: "untroll",
+      target: { raw: "1712950172873809920", id: "1712950172873809920" },
+    });
+    expect(parseCommand("!troll off all")).toEqual({ name: "untroll", all: true });
+    expect(parseCommand("!troll all off")).toEqual({ name: "untroll", all: true });
+    expect(parseCommand("/TROLL ALL OFF")).toEqual({ name: "untroll", all: true });
+    expect(parseCommand("!troll off @all")).toEqual({
+      name: "untroll",
+      target: { raw: "@all", username: "all" },
+    });
     expect(parseCommand("!troll")).toEqual({ name: "troll" });
     expect(parseCommand("!troll all")).toEqual({ name: "troll", all: true });
     expect(parseCommand("!TROLL ALL")).toEqual({ name: "troll", all: true });
@@ -566,6 +601,9 @@ describe("parseCommand !troll", () => {
     expect(parseUnknownBang("!untroll all")).toBeUndefined();
     expect(parseUnknownBang("!untroll clear")).toBeUndefined();
     expect(parseUnknownBang("!troll off")).toBeUndefined();
+    expect(parseUnknownBang("!troll off @bob")).toBeUndefined();
+    expect(parseUnknownBang("!troll @bob off")).toBeUndefined();
+    expect(parseUnknownBang("!troll off all")).toBeUndefined();
   });
 });
 

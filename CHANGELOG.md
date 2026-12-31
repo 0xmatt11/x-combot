@@ -13,11 +13,13 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 
 ### Public
 
+- `!troll off @user` and `!troll @user off` turn troll mode off for that person, the same as `!untroll @user`. `!troll off all` and `!troll all off` clear the list and troll-all. Bare `!troll off` still leaves the list on and says how to turn someone off.
 - The owner's private menu shows how often a missed join is checked, and the owner can change it. A time saved there is the interval the bot uses. The new time is used on the next check.
 - Tapping a welcome-check time confirms that choice, marks it, and points back. Tapping the same time again confirms it again.
 
 ### Internal
 
+- Untroll matches the stored troll-list username in that conversation when the X handle lookup fails or returns a different id.
 - That interval is stored in the bot database. A restart and an automatic update keep it. A value saved from the menu is the interval that runs, including when `CHAT_POLL_INTERVAL_MS` is set. With no saved value, that variable still wins over `activity.poll_interval_ms`. The menu accepts 30 seconds through 15 minutes. The screen and the confirmation say which interval will run.
 - Tapping a welcome-check time confirms that choice again when the screen text is unchanged.
 - Updater test runs keep Vitest's API token outside the checkout. The updater unit sets HOME to the install directory, and Vitest writes `$HOME/.local/share/vitest/.vitest-secret-token` when `XDG_DATA_HOME` is unset. `.local/` is gitignored, so a leftover directory is not a local edit once this commit is checked out. The updater already running decides dirtiness from the gitignore in the tree now, so a checkout that already contains `.local` has to have that directory moved once before this commit can apply.
