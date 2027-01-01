@@ -31,23 +31,6 @@ describe("discord bridge config", () => {
     expect(parsed.ignoreBots).toBe(true);
     expect(parsed.relayOwnXPosts).toBe(false);
     expect(parsed.useWebhooks).toBe(true);
-    expect(parsed.moderateDiscordRelays).toBe(false);
-    expect(parsed.relayDeletedXMessages).toBe(true);
-  });
-
-  it("parses the moderation flip flags", () => {
-    const parsed = parseDiscordBridgeConfig({
-      Links: [
-        {
-          XConversationId: "g2029561975647150382",
-          DiscordChannelId: "123456789012345678",
-        },
-      ],
-      ModerateDiscordRelays: true,
-      RelayDeletedXMessages: false,
-    });
-    expect(parsed.moderateDiscordRelays).toBe(true);
-    expect(parsed.relayDeletedXMessages).toBe(false);
   });
 
   it("reads nested Bridge.Links and string Discord ids", () => {

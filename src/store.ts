@@ -648,6 +648,16 @@ export class Store {
     return true;
   }
 
+  /** User ids whose mute in this chat is still in force. Expired rows are left for `isMuted`. */
+  listActiveMuteUserIds(conversationId: string, nowMs = Date.now()): string[] {
+    const rows = this.db
+      .prepare(
+        "SELECT user_id, until_ms FROM mutes WHERE conversation_id = ?",
+      )
+      .all(conversationId) as { user_id: string; until_ms: number }[];
+    return rows.filter((row) => row.until_ms > nowMs).map((row) => row.user_id);
+  }
+
   getSettings(conversationId: string): ConversationSettings | undefined {
     const row = this.db
       .prepare("SELECT json FROM conversation_settings WHERE conversation_id = ?")
