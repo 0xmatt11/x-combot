@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { assertArchiveWriteAllowed } from "./archive-mode.js";
 import { fetchWithTransientRetry } from "./x/fetch-retry.js";
 
 export const AUTH_URL = "https://x.com/i/oauth2/authorize";
@@ -14,6 +15,18 @@ export const DM_SCOPES = [
   // The developer portal must allow this scope. Without it, the command posts a link.
   "media.write",
 ] as const;
+
+/** `npm run oauth -- --readonly`. Reads DMs, posts, and users. Cannot send or upload. */
+export const ARCHIVE_READ_SCOPES = [
+  "dm.read",
+  "tweet.read",
+  "users.read",
+  "offline.access",
+] as const;
+
+export function oauthScopesForArgs(argv: readonly string[]): readonly string[] {
+  return argv.includes("--readonly") ? ARCHIVE_READ_SCOPES : DM_SCOPES;
+}
 
 export function generatePkce(): { verifier: string; challenge: string } {
   const verifier = crypto.randomBytes(32).toString("base64url");
@@ -95,6 +108,7 @@ async function tokenRequest(
     headers.Authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
   }
 
+  assertArchiveWriteAllowed("POST", TOKEN_URL);
   const response = await fetchWithTransientRetry(TOKEN_URL, { method: "POST", headers, body });
   const payload = (await response.json()) as {
     access_token?: string;

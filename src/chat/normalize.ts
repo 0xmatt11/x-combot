@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { chatLinkSignals } from "../bot/linkroast.js";
+import { chatMediaKindFromName } from "./media-backup.js";
 import type { ChatMediaKind, ChatMediaRef, DmEvent, Mention, ReplyTarget } from "../types.js";
 import type { DecryptedEvent } from "./cipher.js";
 import type { RawChatEvent } from "./http.js";
@@ -605,8 +606,14 @@ function collectInboundMedia(event: DecryptedEvent): { kinds: ChatMediaKind[]; f
       const hash = readString(item, "mediaHashKey", "media_hash_key");
       if (!hash || seen.has(hash)) continue;
       seen.add(hash);
-      kinds.add("image");
-      found.push({ mediaHashKey: hash, kind: "image" });
+      const filename = readString(item, "filename", "file_name");
+      const kind = chatMediaKindFromName(filename) ?? "image";
+      kinds.add(kind);
+      found.push({
+        mediaHashKey: hash,
+        kind,
+        ...(filename ? { filename } : {}),
+      });
     }
   }
   const keyVersion = readString(
@@ -645,25 +652,42 @@ function describeAttachment(record: Record<string, unknown>): {
   };
 }
 
-/** `media_type` omitted on an inline attachment is a photo. SVG is stored as an image. */
+/** `media_type` omitted on an inline attachment is a photo unless the filename says otherwise. SVG is stored as an image. */
 function attachmentMediaKind(record: Record<string, unknown>): ChatMediaKind | undefined {
   const kind = canonicalToken(readString(record, "attachmentType", "attachment_type"));
   if (kind === "url" || kind === "post" || kind === "unifiedcard" || kind === "money" || kind === "jetfuel") {
     return undefined;
   }
+  const filename = readString(record, "filename", "file_name");
+  const fromName = chatMediaKindFromName(filename);
   const mediaType = record.mediaType ?? record.media_type ?? record.type;
   const named = canonicalToken(typeof mediaType === "string" ? mediaType : undefined);
-  const numeric = typeof mediaType === "number" ? mediaType : Number.NaN;
-  if (named === "gif" || numeric === 2) return "gif";
-  if (named === "video" || numeric === 3) return "video";
-  if (named === "audio" || numeric === 4) return "audio";
-  if (named === "file" || numeric === 5) return "file";
-  if (named === "svg" || numeric === 6 || named === "image" || numeric === 1) return "image";
+  const numeric =
+    typeof mediaType === "number"
+      ? mediaType
+      : typeof mediaType === "string" && /^\d+$/.test(mediaType.trim())
+        ? Number(mediaType)
+        : Number.NaN;
+  if (named === "gif" || named === "gifv" || named === "animatedgif" || numeric === 2) return "gif";
+  if (
+    named === "video" ||
+    named === "mp4" ||
+    named === "webm" ||
+    named === "mov" ||
+    numeric === 3
+  ) {
+    return "video";
+  }
+  if (named === "audio" || named === "voice" || named === "voicenote" || numeric === 4) return "audio";
+  if (named === "file" || named === "document" || numeric === 5) return "file";
+  if (named === "svg" || named === "image" || named === "photo" || numeric === 1 || numeric === 6) {
+    return "image";
+  }
   const hasMedia =
     kind === "media" ||
     typeof record.mediaHashKey === "string" ||
     typeof record.media_hash_key === "string";
-  if (hasMedia) return "image";
+  if (hasMedia) return fromName ?? "image";
   return undefined;
 }
 

@@ -18,6 +18,7 @@
     "chat:register": "tsx scripts/chat-register.ts",
     "chat:rotate": "tsx scripts/chat-rotate.ts",
     "history:export": "tsx scripts/history-export.ts",
+    "history:refill-links": "tsx scripts/history-refill-links.ts",
     "dashboard": "tsx scripts/status-dashboard.ts",
     "restore": "bash scripts/restore.sh",
     "imagine": "tsx scripts/imagine.ts",

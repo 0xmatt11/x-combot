@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { assertArchiveWriteAllowed } from "../archive-mode.js";
 import { log } from "../log.js";
 import { fetchWithTransientRetry } from "./fetch-retry.js";
 import type { TokenSet } from "../types.js";
@@ -325,6 +326,7 @@ export async function requestRefreshedTokens(input: {
   if (input.clientSecret) {
     headers.Authorization = `Basic ${Buffer.from(`${input.clientId}:${input.clientSecret}`).toString("base64")}`;
   }
+  assertArchiveWriteAllowed("POST", TOKEN_URL);
   const response = await fetchWithTransientRetry(TOKEN_URL, { method: "POST", headers, body });
   const raw = await response.text();
   let payload: {

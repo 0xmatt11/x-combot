@@ -1,9 +1,11 @@
 import http from "node:http";
+import { archiveOnlyEnabled } from "../src/archive-mode.js";
 import { loadEnv } from "../src/env.js";
 import {
   buildAuthorizeUrl,
   exchangeAuthorizationCode,
   generatePkce,
+  oauthScopesForArgs,
 } from "../src/oauth.js";
 import { persistTokens } from "../src/x/live-client.js";
 
@@ -16,17 +18,26 @@ async function main(): Promise<void> {
   const redirect = new URL(env.redirectUri);
   const { verifier, challenge } = generatePkce();
   const state = generatePkce().verifier.slice(0, 24);
+  const readonly = process.argv.includes("--readonly");
+  if (archiveOnlyEnabled() && !readonly) {
+    console.log("ARCHIVE_ONLY is set. Pass --readonly to request read scopes only.");
+  }
   const authorizeUrl = buildAuthorizeUrl({
     clientId: env.clientId,
     redirectUri: env.redirectUri,
     state,
     challenge,
+    scopes: oauthScopesForArgs(process.argv),
   });
 
   console.log("X OAuth 2.0 user-context (PKCE)");
   console.log("Scopes:", new URL(authorizeUrl).searchParams.get("scope"));
   console.log("");
-  console.log("1. Sign in as the bot account.");
+  console.log(
+    readonly
+      ? "1. Sign in as the account this process should archive. Read scopes only."
+      : "1. Sign in as the bot account.",
+  );
   console.log("2. Open this URL in a browser:\n");
   console.log(authorizeUrl);
   console.log("\nWaiting for the callback on", env.redirectUri);
