@@ -24,7 +24,7 @@ rules: |
 
 # Bare !help. `help` below is the full list (!help all / !commands).
 help_short: |
-  !ask — ask the bot
+  !ask — ask the bot, or reply to it
   !rules — group rules
   !summarize / !catchup — recap this chat
   !search / !quote — find or save a line
@@ -55,7 +55,7 @@ help: |
 
   Chat
   !rules — group rules
-  !ask <question> — ask the bot
+  !ask <question> — ask the bot. @botname and a reply to my message do the same
   Timeline — an @mention or "who is …" reads recent public X posts, including an outside handle
   Web search — the bot can search the web when a question needs newer public info
   Workers — a complex ask runs up to 5 in-bot workers at once. Extra work waits
@@ -243,6 +243,9 @@ llm:
   wake_prefixes:
     - "!ask"
     - "@bot"
+  # Reply to one of this bot's messages as if the line started with @botname.
+  # A !command reply still runs as that command. Per-chat: !set llm_reply_wake off
+  reply_wake: true
   context_mode: recent
   none_recent_messages: 3
   # Classic DMs, and encrypted groups when CHAT_HISTORY_ENABLED=false.

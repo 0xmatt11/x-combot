@@ -1411,6 +1411,28 @@ export class ChatHistory {
     return row?.ts_ms;
   }
 
+  /**
+   * Author of a stored Chat message, including deleted rows and media-only
+   * posts. Used when a reply does not carry `replyToSenderId`.
+   */
+  senderIdByKeys(conversationId: string, keys: readonly string[]): string | undefined {
+    if (!this.enabled) return undefined;
+    const unique = [...new Set(keys.map((key) => key.trim()).filter(Boolean))];
+    for (const key of unique) {
+      const row = this.db
+        .prepare(
+          `SELECT sender_id FROM chat_history_messages
+           WHERE conversation_id = ?
+             AND (message_id = ? OR sequence_id = ? OR raw_sequence_id = ?)
+           LIMIT 1`,
+        )
+        .get(conversationId, key, key, key) as { sender_id: string | null } | undefined;
+      const senderId = row?.sender_id?.trim();
+      if (senderId) return senderId;
+    }
+    return undefined;
+  }
+
   messageByKeys(conversationId: string, keys: readonly string[]): ChatHistoryMessageRow | undefined {
     if (!this.enabled) return undefined;
     const unique = [...new Set(keys.map((key) => key.trim()).filter(Boolean))];

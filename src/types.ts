@@ -15,6 +15,11 @@ export interface LlmConfig {
   enabled: boolean;
   allow: LlmAllow;
   wake_prefixes: string[];
+  /**
+   * When true (default), a reply to one of this bot's messages is treated
+   * like `@botname …`. Per-chat `llm_reply_wake` overrides this.
+   */
+  reply_wake?: boolean;
   context_mode: LlmContextMode;
   /** Short window used when context_mode is `none`. */
   none_recent_messages: number;
@@ -165,6 +170,7 @@ export interface ConversationSettings {
   llm_allow?: LlmAllow;
   llm_context_mode?: LlmContextMode;
   llm_recent_messages?: number;
+  llm_reply_wake?: boolean;
   xp_enabled?: boolean;
   /** Group daily recap. Off unless an admin turns it on. */
   digest_daily?: boolean;
@@ -207,6 +213,7 @@ export interface ResolvedConversationConfig {
   llmMaxReplyChars: number;
   llmMaxPages: number;
   llmWakePrefixes: string[];
+  llmReplyWake: boolean;
   llmSystemPrompt: string;
   boobsEnabled: boolean;
   boobsVision: boolean;

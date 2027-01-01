@@ -358,6 +358,7 @@ const SETTING_KEYS = new Set([
   "llm_allow",
   "llm_context_mode",
   "llm_recent_messages",
+  "llm_reply_wake",
   "xp_enabled",
 ]);
 
@@ -894,6 +895,7 @@ export class ModerationEngine {
     // This bot's own chat lines are not commands. A queue file may name the
     // bot's user id; that path is the only one that sets queueRun.
     if (!options?.queueRun && event.senderId && event.senderId === this.config.botUserId) {
+      this.rememberMessageAuthors(event, event.senderId);
       return actions;
     }
 
@@ -956,7 +958,8 @@ export class ModerationEngine {
         botUserId: this.config.botUserId,
         wakePrefixes: settings.llmWakePrefixes,
         mentions: event.mentions,
-      });
+      }) ??
+      this.replyToBotWake(event, settings);
 
     if (command && !llmFromCmd) {
       if (!senderIsAdmin && this.store.isMuted(event.conversationId, senderId, nowMs)) {
@@ -1274,6 +1277,8 @@ export class ModerationEngine {
       const senderId = this.store.lookupMessageAuthor(event.conversationId, key);
       if (senderId) return senderId;
     }
+    const historySender = this.chatHistory.senderIdByKeys(event.conversationId, keys);
+    if (historySender) return historySender;
     if (reply.verified && reply.senderId) return reply.senderId;
     return undefined;
   }
@@ -1811,8 +1816,26 @@ export class ModerationEngine {
         botUserId: this.config.botUserId,
         wakePrefixes: settings.llmWakePrefixes,
         mentions: event.mentions,
-      })
+      }) ??
+      this.replyToBotWake(event, settings)
     );
+  }
+
+  /**
+   * A reply to this bot's own message is the same ask as `@botname …`.
+   * Bang lines stay on the command path. LLM off, or `llm_reply_wake` off,
+   * leaves the line as ordinary chat.
+   */
+  private replyToBotWake(
+    event: DmEvent,
+    settings: ResolvedConversationConfig,
+  ): LlmWakeMatch | undefined {
+    if (!settings.llmEnabled || !settings.llmReplyWake) return undefined;
+    if (isCommandMessage(event.text)) return undefined;
+    if (!this.repliesToBot(event)) return undefined;
+    const prompt = event.text?.trim() ?? "";
+    if (!prompt) return undefined;
+    return { kind: "ask", prompt };
   }
 
   private sleep(ms: number): Promise<void> {
@@ -1960,6 +1983,13 @@ export class ModerationEngine {
     if (!isGroupConversation(event.conversationId)) return;
     const senderId = event.senderId;
     if (!senderId || senderId === this.config.botUserId) return;
+    this.rememberMessageAuthors(event, senderId);
+  }
+
+  /** Persist author ids for this message, including the bot's own sends. */
+  private rememberMessageAuthors(event: DmEvent, senderId: string): void {
+    if (event.eventType !== "MessageCreate" || !event.conversationId || !senderId) return;
+    if (!isGroupConversation(event.conversationId)) return;
     const keys = [event.id, event.sequenceId];
     for (const alias of event.aliasIds ?? []) {
       if (!alias.startsWith("cipher:")) keys.push(alias);
@@ -6226,6 +6256,7 @@ export class ModerationEngine {
       ...(sequenceId ? { sequenceId } : {}),
     };
     this.recordChatHistory(outbound);
+    this.rememberMessageAuthors(outbound, this.config.botUserId);
     this.purgeMemory.remember({
       id,
       eventType: "MessageCreate",
@@ -7596,6 +7627,9 @@ function parseSetting(key: string, value: string): ConversationSettings | undefi
     if (!Number.isFinite(n) || n < 0) return undefined;
     return { llm_recent_messages: n };
   }
+  if (normalized === "llm_reply_wake") {
+    return { llm_reply_wake: ["1", "true", "on", "yes"].includes(value.toLowerCase()) };
+  }
   if (normalized === "xp_enabled") {
     return { xp_enabled: ["1", "true", "on", "yes"].includes(value.toLowerCase()) };
   }
@@ -7657,6 +7691,7 @@ function formatSettings(settings: ResolvedConversationConfig): string {
     `llm_allow: ${settings.llmAllow}`,
     `llm_context_mode: ${settings.llmContextMode}`,
     `llm_recent_messages: ${settings.llmRecentMessages}`,
+    `llm_reply_wake: ${settings.llmReplyWake}`,
     `boobs_enabled: ${settings.boobsEnabled}`,
     `boobs_vision: ${settings.boobsVision}`,
     `xp_enabled: ${settings.xpEnabled}`,

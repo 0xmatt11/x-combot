@@ -58,6 +58,7 @@ export interface LlmRetryPayload {
     sequenceId?: string;
     mentions?: Mention[];
     replyToSenderId?: string;
+    replyTo?: { senderId?: string; sequenceId?: string; eventId?: string; verified?: boolean };
   };
 }
 
@@ -147,6 +148,18 @@ export function snapshotLlmRetry(input: {
         ...(mention.id ? { id: mention.id } : {}),
       })),
       ...(input.event.replyToSenderId ? { replyToSenderId: input.event.replyToSenderId } : {}),
+      ...(input.event.replyTo
+        ? {
+            replyTo: {
+              ...(input.event.replyTo.senderId ? { senderId: input.event.replyTo.senderId } : {}),
+              ...(input.event.replyTo.sequenceId
+                ? { sequenceId: input.event.replyTo.sequenceId }
+                : {}),
+              ...(input.event.replyTo.eventId ? { eventId: input.event.replyTo.eventId } : {}),
+              ...(input.event.replyTo.verified === true ? { verified: true } : {}),
+            },
+          }
+        : {}),
     },
   };
 }
@@ -166,6 +179,7 @@ export function parseLlmRetryPayload(raw: string): LlmRetryPayload | undefined {
   if (!event || typeof event !== "object") return undefined;
   if (typeof event.id !== "string" || !event.id) return undefined;
   if (typeof event.conversationId !== "string" || !event.conversationId) return undefined;
+  const replyTo = sanitizeReplyTo(event.replyTo);
   return {
     kind: row.kind,
     prompt: row.prompt,
@@ -185,6 +199,7 @@ export function parseLlmRetryPayload(raw: string): LlmRetryPayload | undefined {
       ...(typeof event.replyToSenderId === "string"
         ? { replyToSenderId: event.replyToSenderId }
         : {}),
+      ...(replyTo ? { replyTo } : {}),
     },
   };
 }
@@ -203,7 +218,27 @@ export function dmEventFromLlmRetry(payload: LlmRetryPayload): DmEvent {
     mentions: payload.event.mentions ?? [],
     sequenceId: payload.event.sequenceId,
     replyToSenderId: payload.event.replyToSenderId,
+    replyTo: payload.event.replyTo,
   };
+}
+
+function sanitizeReplyTo(
+  value: unknown,
+): { senderId?: string; sequenceId?: string; eventId?: string; verified?: boolean } | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const row = value as {
+    senderId?: unknown;
+    sequenceId?: unknown;
+    eventId?: unknown;
+    verified?: unknown;
+  };
+  const replyTo = {
+    ...(typeof row.senderId === "string" && row.senderId ? { senderId: row.senderId } : {}),
+    ...(typeof row.sequenceId === "string" && row.sequenceId ? { sequenceId: row.sequenceId } : {}),
+    ...(typeof row.eventId === "string" && row.eventId ? { eventId: row.eventId } : {}),
+    ...(row.verified === true ? { verified: true } : {}),
+  };
+  return Object.keys(replyTo).length > 0 ? replyTo : undefined;
 }
 
 /**

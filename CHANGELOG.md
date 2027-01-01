@@ -13,6 +13,7 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 
 ### Public
 
+- A reply to one of the bot's messages is answered the same way as `@bot`. A `!command` reply still runs as that command. `llm.reply_wake` is on by default; `!set llm_reply_wake off` turns it off in one chat.
 - The owner's private menu shows how often a missed join is checked, and the owner can change it. A time saved there is the interval the bot uses. The new time is used on the next check.
 - Tapping a welcome-check time confirms that choice, marks it, and points back. Tapping the same time again confirms it again.
 
