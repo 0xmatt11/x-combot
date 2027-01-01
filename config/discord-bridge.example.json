@@ -9,5 +9,7 @@
   "IgnoreBots": true,
   "RelayOwnXPosts": false,
   "UseWebhooks": true,
+  "ModerateDiscordRelays": false,
+  "RelayDeletedXMessages": true,
   "DiscordMaxUploadBytes": 10485760
 }

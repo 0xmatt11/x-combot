@@ -9,7 +9,9 @@ import {
   type Webhook,
 } from "discord.js";
 import { log } from "../log.js";
+import type { EngineActions } from "../bot/engine.js";
 import type { DmEvent, OutboundAudio, OutboundImage, OutboundVideo, SendMessageResult } from "../types.js";
+import { shouldSkipDeletedXRelay } from "./moderation.js";
 import type { XClient } from "../x/client.js";
 import {
   directionAllowsToDiscord,
@@ -49,13 +51,20 @@ export interface DiscordBridgeRuntimeOptions {
   x: Pick<XClient, "sendMessage" | "sendImage" | "sendVideo" | "sendAudio" | "getUserById">;
   lookupSenderLabel?: (userId: string) => string | undefined;
   isAuthorized?: (conversationId: string) => boolean;
+  /** When ModerateDiscordRelays is on, return true to drop this Discord post. */
+  discordRelayBlocked?: (
+    conversationId: string,
+    authorId: string,
+    text: string,
+    nowMs: number,
+  ) => boolean;
   media: MediaResolveDeps;
   startedAtMs?: number;
   fetchImpl?: typeof fetch;
 }
 
 export interface DiscordBridgeHandle {
-  noteXEvent(event: DmEvent): void;
+  noteXEvent(event: DmEvent, actions?: EngineActions): void;
   stop(): Promise<void>;
 }
 
@@ -114,6 +123,18 @@ export async function startDiscordBridgeRuntime(
     };
     if (!shouldRelayDiscordToX(inbound, link, state()) || !link) return;
     if (options.isAuthorized && !options.isAuthorized(link.xConversationId)) return;
+    if (
+      options.config.moderateDiscordRelays &&
+      options.discordRelayBlocked?.(
+        link.xConversationId,
+        message.author.id,
+        message.content,
+        Date.now(),
+      )
+    ) {
+      log.info(`Discord bridge dropped a moderated Discord message in ${link.discordChannelId}.`);
+      return;
+    }
     forwardedDiscordIds.add(message.id);
     queue.enqueue(`discord:${message.id}`, async () => {
       await relayDiscordToX(message, link.xConversationId);
@@ -327,11 +348,12 @@ export async function startDiscordBridgeRuntime(
   }
 
   return {
-    noteXEvent(event: DmEvent) {
+    noteXEvent(event: DmEvent, actions?: EngineActions) {
       try {
         const link = linkForXConversation(options.config, event.conversationId);
         if (!shouldRelayXToDiscord(event, link, state())) return;
         if (options.isAuthorized && !options.isAuthorized(event.conversationId)) return;
+        if (shouldSkipDeletedXRelay(event, actions, options.config.relayDeletedXMessages)) return;
         for (const key of xEventKeys(event)) forwardedXKeys.add(key);
         queue.enqueue(`x:${event.id}`, async () => {
           await relayXToDiscord(event);

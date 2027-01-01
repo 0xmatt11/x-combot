@@ -33,7 +33,9 @@ Copy `config/discord-bridge.example.json` to the links file. The default path si
   ],
   "IgnoreBots": true,
   "RelayOwnXPosts": false,
-  "UseWebhooks": true
+  "UseWebhooks": true,
+  "ModerateDiscordRelays": false,
+  "RelayDeletedXMessages": true
 }
 ```
 
@@ -50,6 +52,11 @@ X → Discord posts `**@handle (X):** text`. When the bot has Manage Webhooks, t
 Decrypted Chat images, video, and files are attached when they fit Discord's upload cap (`DiscordMaxUploadBytes`, default 10 MiB). A larger file becomes a text marker.
 
 Discord → X posts `[Discord] DisplayName: text` through x-combot's existing Chat send. Images, video, and audio use Chat media upload. Other files become a short text note.
+
+The default is a plain Telecord-style relay:
+
+- `ModerateDiscordRelays` is `false`. Discord text and media are copied into the X group as the bot. The group's filters, flood checks, and mutes do not run on that relayed content. Set it to `true` to drop Discord text that matches the group's filters and to count Discord relay volume against that group's flood window. X user mutes still do not apply, because a Discord author is not an X member.
+- `RelayDeletedXMessages` is `true`. X → Discord copies a message even when the bot then deletes it for a filter, flood, or mute hit. Set it to `false` to skip the Discord copy after a successful moderation delete.
 
 ## Loop prevention
 

@@ -13,7 +13,7 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 
 ### Public
 
-- An optional Discord bridge can copy messages both ways between one encrypted X Chat group and one Discord channel. It stays off until a Discord bot token and a links file are set.
+- An optional Discord bridge can copy messages both ways between one encrypted X Chat group and one Discord channel. It stays off until a Discord bot token and a links file are set. By default it is a plain relay: Discord posts are not run through the X group's filters, and a message the bot deletes on X is still copied to Discord.
 - A reply to one of the bot's messages is answered the same way as `@bot`. A `!command` reply still runs as that command. `llm.reply_wake` is on by default; `!set llm_reply_wake off` turns it off in one chat.
 - The owner's private menu shows how often a missed join is checked, and the owner can change it. A time saved there is the interval the bot uses. The new time is used on the next check.
 - Tapping a welcome-check time confirms that choice, marks it, and points back. Tapping the same time again confirms it again.

@@ -1,10 +1,13 @@
 import fs from "node:fs";
-import type { ModerationEngine } from "../bot/engine.js";
+import { resolveConversationConfig } from "../config.js";
+import type { EngineActions, ModerationEngine } from "../bot/engine.js";
+import { floodDetectionEnabled } from "../bot/flood.js";
 import { defaultChatMediaRoot } from "../chat/media-backup.js";
 import type { ChatService } from "../chat/service.js";
 import { log } from "../log.js";
-import type { DmEvent } from "../types.js";
+import type { DefaultsConfig, DmEvent } from "../types.js";
 import type { Store } from "../store.js";
+import { discordTextHitsFilter } from "./moderation.js";
 import type { LiveXClient } from "../x/live-client.js";
 import type { XClient } from "../x/client.js";
 import {
@@ -17,6 +20,7 @@ import type { DiscordBridgeHandle } from "./runtime.js";
 export interface StartDiscordBridgeOptions {
   engine: ModerationEngine;
   store: Store;
+  defaults: DefaultsConfig;
   x: XClient;
   live: LiveXClient;
   chat: ChatService | undefined;
@@ -54,14 +58,14 @@ export function discordBridgeWouldStart(
 
 function attachChatObserver(
   engine: ModerationEngine,
-  onEvent: (event: DmEvent) => void,
+  onEvent: (event: DmEvent, actions: EngineActions) => void,
 ): void {
   const original = engine.processEvent.bind(engine);
   engine.processEvent = async (event, nowMs, options) => {
     const actions = await original(event, nowMs, options);
     if (options?.queueRun) return actions;
     try {
-      onEvent(event);
+      onEvent(event, actions);
     } catch (error) {
       log.warn("Discord bridge observer failed", error);
     }
@@ -100,6 +104,23 @@ export async function startDiscordBridge(
       x: options.x,
       isAuthorized: (conversationId) => options.store.isChatAuthorized(conversationId),
       lookupSenderLabel: (userId) => options.engine.lookupSenderLabel(userId),
+      discordRelayBlocked: (conversationId, authorId, text, nowMs) => {
+        if (!decision.config?.moderateDiscordRelays) return false;
+        const settings = resolveConversationConfig(
+          options.defaults,
+          options.store.getSettings(conversationId),
+        );
+        if (discordTextHitsFilter(text, settings.filters)) return true;
+        if (!floodDetectionEnabled(settings.floodMaxMessages, settings.floodWindowMs)) return false;
+        const count = options.store.recordFloodEvent(
+          conversationId,
+          `discord:${authorId}`,
+          `discord:${authorId}:${nowMs}`,
+          nowMs,
+          settings.floodWindowMs,
+        );
+        return count > settings.floodMaxMessages;
+      },
       media: {
         mediaRoot: defaultChatMediaRoot(options.databasePath),
         maxBytes: decision.config.discordMaxUploadBytes,
@@ -114,7 +135,7 @@ export async function startDiscordBridge(
     return undefined;
   }
 
-  attachChatObserver(options.engine, (event) => handle.noteXEvent(event));
+  attachChatObserver(options.engine, (event, actions) => handle.noteXEvent(event, actions));
   log.info(`Discord bridge config ${decision.configPath}`);
   return {
     async stop() {
