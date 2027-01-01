@@ -871,6 +871,7 @@ export class ModerationEngine {
     }
 
     if (stale) {
+      this.rememberInboundAliases(event);
       this.rememberEventMembers(event);
       if (event.eventType === "ParticipantsLeave") {
         const listed =
@@ -6696,7 +6697,6 @@ export class ModerationEngine {
       log.info(`Skipping auto-delete of command ${target.eventId}: already deleted in ${conversationId}.`);
       return;
     }
-    if (!this.allowDestructiveDelete(target.eventId, "cleanup")) return;
     const resolved = this.resolveDeleteIds(target.eventId, conversationId, {
       sequenceId: target.sequenceId,
     });
@@ -6713,6 +6713,7 @@ export class ModerationEngine {
       });
       return;
     }
+    if (!this.allowDestructiveDelete(target.eventId, "cleanup")) return;
     const sequenceId = resolved.sequenceId || resolved.rawSequenceId || "";
     const result = await this.tryDelete(target.eventId, actions, {
       conversationId,

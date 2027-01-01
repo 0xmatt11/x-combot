@@ -68,7 +68,7 @@ describe("stale live events and delete cap", () => {
     stores.length = 0;
   });
 
-  function setup(poll?: Partial<DefaultsConfig["poll"]>) {
+  function setup(poll?: Partial<DefaultsConfig["poll"]>, chatHistory = true) {
     const store = new Store(":memory:");
     stores.push(store);
     store.authorizeChat(chatId);
@@ -79,6 +79,7 @@ describe("stale live events and delete cap", () => {
     const engine = new ModerationEngine(store, client, runtime(poll), undefined, {
       startedAtMs: NOW,
       commandCleanupMs: 1_000,
+      chatHistory: { enabled: chatHistory },
     });
     return { engine, client, store };
   }
@@ -178,6 +179,37 @@ describe("stale live events and delete cap", () => {
     );
     expect(actions.stale).toBeUndefined();
     expect(client.sent.at(-1)?.text).toContain("Type !rules");
+  });
+
+  it("still indexes a stale message author when chat history is off", async () => {
+    const { engine, store } = setup(undefined, false);
+    await engine.processEvent(
+      message({
+        id: "old-msg",
+        senderId: alice.id,
+        text: "hello",
+        sequenceId: "77",
+        createdAt: new Date(NOW - 2 * 60 * 60 * 1000).toISOString(),
+      }),
+      NOW,
+    );
+    expect(store.lookupMessageAuthor(chatId, "old-msg")).toBe(alice.id);
+    expect(store.lookupMessageAuthor(chatId, "77")).toBe(alice.id);
+  });
+
+  it("does not spend the delete budget on a command with no sequence id", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const { engine, client } = setup({ max_destructive_deletes: 1 });
+    await engine.processEvent(message({ id: "no-seq", text: "!help" }), NOW);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(client.deleted).toEqual([]);
+    await engine.processEvent(
+      message({ id: "with-seq", text: "!rules", sequenceId: "88" }),
+      NOW,
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(client.deleted).toEqual(["with-seq"]);
   });
 
   it("caps mute and command-cleanup deletes in one burst", async () => {
