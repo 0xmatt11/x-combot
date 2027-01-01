@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   discordDisplayName,
+  discordOutboundChunks,
   escapeDiscordMarkdown,
   formatDiscordToX,
   formatXToDiscord,
+  formatXToDiscordWebhookBody,
   neutralizeDiscordMentions,
   splitDiscordMessages,
   tooBigMarker,
@@ -24,6 +26,12 @@ describe("discord bridge formatting", () => {
     expect(formatXToDiscord("bob_ross", "see *this* @everyone")).toBe(
       "**@bob\\_ross (X):** see \\*this\\* @\u200beveryone",
     );
+    expect(formatXToDiscord("alice", "[label](https://example.invalid)")).toBe(
+      "**@alice (X):** \\[label\\]\\(https://example.invalid\\)",
+    );
+    expect(formatXToDiscordWebhookBody("[label](https://example.invalid)")).toBe(
+      "\\[label\\]\\(https://example.invalid\\)",
+    );
   });
 
   it("formats Discord messages for X and picks a display name", () => {
@@ -38,5 +46,7 @@ describe("discord bridge formatting", () => {
     expect(chunks).toHaveLength(2);
     expect(chunks[0]?.length).toBe(2000);
     expect(tooBigMarker("clip.mp4", 20_000_000, 10_485_760)).toContain("clip.mp4");
+    expect(splitDiscordMessages(" ")).toEqual([]);
+    expect(discordOutboundChunks("", true)).toEqual([""]);
   });
 });

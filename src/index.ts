@@ -525,6 +525,7 @@ async function main(): Promise<void> {
 
   const discordBridge = await startDiscordBridge({
     engine,
+    store,
     x: xClient,
     live: client,
     chat: chatService,

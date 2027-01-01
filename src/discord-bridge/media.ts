@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   chatMediaAbsolutePath,
+  ciphertextCeiling,
   mediaExtension,
 } from "../chat/media-backup.js";
 import type { ChatMediaRef, DmEvent } from "../types.js";
@@ -132,7 +133,11 @@ export async function resolveXMedia(
       continue;
     }
     try {
-      const ciphertext = await deps.download(event.conversationId, file.mediaHashKey, deps.maxBytes);
+      const ciphertext = await deps.download(
+        event.conversationId,
+        file.mediaHashKey,
+        ciphertextCeiling(deps.maxBytes),
+      );
       const plaintext = deps.decrypt(event.conversationId, file.keyVersion, ciphertext, {
         encodedEvent: file.encodedEvent ?? event.encodedEvent,
         mediaHashKey: file.mediaHashKey,

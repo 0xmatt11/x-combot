@@ -24,7 +24,7 @@ import {
   formatXToDiscord,
   formatXToDiscordWebhookBody,
   missingMediaMarker,
-  splitDiscordMessages,
+  discordOutboundChunks,
   splitXMessages,
   tooBigMarker,
   webhookUsername,
@@ -48,6 +48,7 @@ export interface DiscordBridgeRuntimeOptions {
   botUserId: string;
   x: Pick<XClient, "sendMessage" | "sendImage" | "sendVideo" | "sendAudio" | "getUserById">;
   lookupSenderLabel?: (userId: string) => string | undefined;
+  isAuthorized?: (conversationId: string) => boolean;
   media: MediaResolveDeps;
   startedAtMs?: number;
   fetchImpl?: typeof fetch;
@@ -66,6 +67,7 @@ export async function startDiscordBridgeRuntime(
   const forwardedXKeys = new Set<string>();
   const forwardedDiscordIds = new Set<string>();
   const queue = new RetryQueue();
+  const sendProgress = new Map<string, { texts: number; files: number }>();
   const webhooks = new Map<string, Webhook | null>();
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
@@ -111,6 +113,7 @@ export async function startDiscordBridgeRuntime(
       hasAttachments: message.attachments.size > 0,
     };
     if (!shouldRelayDiscordToX(inbound, link, state()) || !link) return;
+    if (options.isAuthorized && !options.isAuthorized(link.xConversationId)) return;
     forwardedDiscordIds.add(message.id);
     queue.enqueue(`discord:${message.id}`, async () => {
       await relayDiscordToX(message, link.xConversationId);
@@ -124,17 +127,26 @@ export async function startDiscordBridgeRuntime(
       username: message.author.username,
     });
     const text = formatDiscordToX(display, message.content);
-    for (const chunk of splitXMessages(text)) {
+    const chunks = splitXMessages(text);
+    const progressKey = `discord:${message.id}`;
+    const progress = sendProgress.get(progressKey) ?? { texts: 0, files: 0 };
+    for (const chunk of chunks.slice(progress.texts)) {
       const sent = await options.x.sendMessage(conversationId, chunk);
       rememberSent(conversationId, sent);
+      progress.texts += 1;
+      sendProgress.set(progressKey, progress);
     }
-    for (const attachment of message.attachments.values()) {
+    const attachments = [...message.attachments.values()];
+    for (const attachment of attachments.slice(progress.files)) {
       await relayDiscordAttachment(conversationId, display, attachment.url, {
         name: attachment.name,
         contentType: attachment.contentType,
         size: attachment.size,
       });
+      progress.files += 1;
+      sendProgress.set(progressKey, progress);
     }
+    sendProgress.delete(progressKey);
   }
 
   async function relayDiscordAttachment(
@@ -187,6 +199,7 @@ export async function startDiscordBridgeRuntime(
   async function relayXToDiscord(event: DmEvent): Promise<void> {
     const link = linkForXConversation(options.config, event.conversationId);
     if (!link || !directionAllowsToDiscord(link.direction)) return;
+    if (options.isAuthorized && !options.isAuthorized(event.conversationId)) return;
     const handle = await resolveHandle(event);
     const media = await resolveXMedia(event, options.media);
     const markers: string[] = [];
@@ -212,26 +225,38 @@ export async function startDiscordBridgeRuntime(
       const content = [formatXToDiscordWebhookBody(body) || undefined, files.length === 0 && !body ? "(attachment)" : undefined]
         .filter(Boolean)
         .join("\n");
-      const chunks = splitDiscordMessages(content || " ");
+      const chunks = discordOutboundChunks(content, files.length > 0);
+      const progressKey = `x:${event.id}`;
+      const progress = sendProgress.get(progressKey) ?? { texts: 0, files: 0 };
       for (const [index, chunk] of chunks.entries()) {
+        if (index < progress.texts) continue;
         await webhook.send({
-          content: chunk,
+          ...(chunk ? { content: chunk } : {}),
           username: webhookUsername(handle),
           allowedMentions: NO_MENTIONS,
           ...(index === 0 && files.length > 0 ? { files } : {}),
         });
+        progress.texts = index + 1;
+        sendProgress.set(progressKey, progress);
       }
+      sendProgress.delete(progressKey);
       return;
     }
     const formatted = formatXToDiscord(handle, body);
-    const chunks = splitDiscordMessages(formatted);
+    const chunks = discordOutboundChunks(formatted, files.length > 0);
+    const progressKey = `x:${event.id}`;
+    const progress = sendProgress.get(progressKey) ?? { texts: 0, files: 0 };
     for (const [index, chunk] of chunks.entries()) {
+      if (index < progress.texts) continue;
       await channel.send({
-        content: chunk,
+        ...(chunk ? { content: chunk } : {}),
         allowedMentions: NO_MENTIONS,
         ...(index === 0 && files.length > 0 ? { files } : {}),
       });
+      progress.texts = index + 1;
+      sendProgress.set(progressKey, progress);
     }
+    sendProgress.delete(progressKey);
   }
 
   async function resolveHandle(event: DmEvent): Promise<string> {
@@ -306,6 +331,7 @@ export async function startDiscordBridgeRuntime(
       try {
         const link = linkForXConversation(options.config, event.conversationId);
         if (!shouldRelayXToDiscord(event, link, state())) return;
+        if (options.isAuthorized && !options.isAuthorized(event.conversationId)) return;
         for (const key of xEventKeys(event)) forwardedXKeys.add(key);
         queue.enqueue(`x:${event.id}`, async () => {
           await relayXToDiscord(event);

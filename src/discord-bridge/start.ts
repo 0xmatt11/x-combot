@@ -4,6 +4,7 @@ import { defaultChatMediaRoot } from "../chat/media-backup.js";
 import type { ChatService } from "../chat/service.js";
 import { log } from "../log.js";
 import type { DmEvent } from "../types.js";
+import type { Store } from "../store.js";
 import type { LiveXClient } from "../x/live-client.js";
 import type { XClient } from "../x/client.js";
 import {
@@ -15,6 +16,7 @@ import type { DiscordBridgeHandle } from "./runtime.js";
 
 export interface StartDiscordBridgeOptions {
   engine: ModerationEngine;
+  store: Store;
   x: XClient;
   live: LiveXClient;
   chat: ChatService | undefined;
@@ -50,10 +52,14 @@ export function discordBridgeWouldStart(
   }
 }
 
-function attachChatObserver(engine: ModerationEngine, onEvent: (event: DmEvent) => void): void {
+function attachChatObserver(
+  engine: ModerationEngine,
+  onEvent: (event: DmEvent) => void,
+): void {
   const original = engine.processEvent.bind(engine);
   engine.processEvent = async (event, nowMs, options) => {
     const actions = await original(event, nowMs, options);
+    if (options?.queueRun) return actions;
     try {
       onEvent(event);
     } catch (error) {
@@ -92,6 +98,7 @@ export async function startDiscordBridge(
       config: decision.config,
       botUserId: options.botUserId,
       x: options.x,
+      isAuthorized: (conversationId) => options.store.isChatAuthorized(conversationId),
       lookupSenderLabel: (userId) => options.engine.lookupSenderLabel(userId),
       media: {
         mediaRoot: defaultChatMediaRoot(options.databasePath),

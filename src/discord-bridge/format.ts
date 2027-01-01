@@ -1,4 +1,4 @@
-const DISCORD_MARKDOWN = /([\\*_~`|>])/g;
+const DISCORD_MARKDOWN = /([\\*_~`|>\[\]()])/g;
 const DISCORD_MESSAGE_LIMIT = 2000;
 const X_MESSAGE_CHUNK = 3500;
 
@@ -67,6 +67,13 @@ export function formatDiscordToX(displayName: string | undefined, text: string |
 
 export function splitDiscordMessages(text: string, limit = DISCORD_MESSAGE_LIMIT): string[] {
   return splitChunks(text, limit);
+}
+
+/** Files-only posts still need one Discord send even when the text is empty. */
+export function discordOutboundChunks(text: string, hasFiles: boolean, limit = DISCORD_MESSAGE_LIMIT): string[] {
+  const chunks = splitDiscordMessages(text, limit);
+  if (chunks.length === 0 && hasFiles) return [""];
+  return chunks;
 }
 
 export function splitXMessages(text: string, limit = X_MESSAGE_CHUNK): string[] {
