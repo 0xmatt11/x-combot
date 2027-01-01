@@ -79,6 +79,7 @@ export function loadDefaults(configPath: string): DefaultsConfig {
   parsed.poll.live_event_max_age_ms ??= 30 * 60 * 1000;
   parsed.poll.live_event_start_skew_ms ??= 2 * 60 * 1000;
   parsed.poll.max_destructive_deletes ??= 20;
+  parsed.poll.max_destructive_deletes_process ??= 60;
   parsed.poll.destructive_delete_window_ms ??= 60_000;
   parsed.activity = normalizeActivityConfig(parsed.activity);
   parsed.delete ??= {

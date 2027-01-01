@@ -89,6 +89,7 @@ describe("stale live events and delete cap", () => {
     expect(loaded.poll.live_event_max_age_ms).toBe(1_800_000);
     expect(loaded.poll.live_event_start_skew_ms).toBe(120_000);
     expect(loaded.poll.max_destructive_deletes).toBe(20);
+    expect(loaded.poll.max_destructive_deletes_process).toBe(60);
   });
 
   it("records stale joins, leaves, commands, and muted messages without posting or deleting", async () => {
@@ -230,5 +231,95 @@ describe("stale live events and delete cap", () => {
       );
     }
     expect(client.deleted).toEqual(["m1", "m2"]);
+  });
+
+  it("does not let one chat fill another chat's delete budget", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const otherChat = "g2029561975647150999";
+    const { engine, client, store } = setup({
+      max_destructive_deletes: 1,
+      max_destructive_deletes_process: 10,
+    });
+    store.authorizeChat(otherChat);
+    store.mute(chatId, bob.id, NOW + 60_000, "manual");
+    store.mute(otherChat, bob.id, NOW + 60_000, "manual");
+    await engine.processEvent(
+      message({
+        id: "chat-a-1",
+        senderId: bob.id,
+        text: "muted",
+        sequenceId: "a1",
+        createdAt: new Date(NOW).toISOString(),
+      }),
+      NOW,
+    );
+    await engine.processEvent(
+      message({
+        id: "chat-a-2",
+        senderId: bob.id,
+        text: "muted again",
+        sequenceId: "a2",
+        createdAt: new Date(NOW).toISOString(),
+      }),
+      NOW,
+    );
+    await engine.processEvent(
+      message({
+        id: "chat-b-1",
+        conversationId: otherChat,
+        senderId: bob.id,
+        text: "muted elsewhere",
+        sequenceId: "b1",
+        createdAt: new Date(NOW).toISOString(),
+      }),
+      NOW,
+    );
+    expect(client.deleted).toEqual(["chat-a-1", "chat-b-1"]);
+  });
+
+  it("still applies the process-wide delete ceiling across chats", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const otherChat = "g2029561975647150999";
+    const { engine, client, store } = setup({
+      max_destructive_deletes: 5,
+      max_destructive_deletes_process: 2,
+    });
+    store.authorizeChat(otherChat);
+    store.mute(chatId, bob.id, NOW + 60_000, "manual");
+    store.mute(otherChat, bob.id, NOW + 60_000, "manual");
+    await engine.processEvent(
+      message({
+        id: "ceil-a",
+        senderId: bob.id,
+        text: "muted",
+        sequenceId: "c1",
+        createdAt: new Date(NOW).toISOString(),
+      }),
+      NOW,
+    );
+    await engine.processEvent(
+      message({
+        id: "ceil-b",
+        conversationId: otherChat,
+        senderId: bob.id,
+        text: "muted",
+        sequenceId: "c2",
+        createdAt: new Date(NOW).toISOString(),
+      }),
+      NOW,
+    );
+    await engine.processEvent(
+      message({
+        id: "ceil-c",
+        senderId: bob.id,
+        text: "muted",
+        sequenceId: "c3",
+        createdAt: new Date(NOW).toISOString(),
+      }),
+      NOW,
+    );
+    expect(client.deleted).toEqual(["ceil-a", "ceil-b"]);
   });
 });

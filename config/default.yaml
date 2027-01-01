@@ -167,8 +167,11 @@ poll:
   # Grace before process start. A restart still handles messages that arrived
   # during the restart; older backlog is not welcomed, answered, or deleted.
   live_event_start_skew_ms: 120000
-  # Mute suppression and command cleanup share this delete budget.
+  # Mute suppression and command cleanup share this per-chat delete budget.
+  # One chat filling its window does not pause deletes in another chat.
   max_destructive_deletes: 20
+  # Process-wide ceiling for the same deletes, so a replay cannot fire hundreds.
+  max_destructive_deletes_process: 60
   destructive_delete_window_ms: 60000
 
 # X Activity API push for encrypted Chat (chat.received). Off until you opt in.

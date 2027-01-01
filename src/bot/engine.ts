@@ -656,8 +656,10 @@ export class ModerationEngine {
   private readonly gameRoom: GameRoom;
   /** Used when no shared RuntimeHealth was passed in. */
   private readonly startedAtMs: number;
-  /** Mute and command-cleanup deletes in the current window. */
+  /** Mute and command-cleanup deletes in the current process window. */
   private destructiveDeleteTimes: number[] = [];
+  /** Same window, keyed by conversation, so one chat cannot fill every other chat's budget. */
+  private readonly destructiveDeleteTimesByChat = new Map<string, number[]>();
   private destructiveDeleteCapLogged = false;
   /**
    * Chat groups this account has left. Command cleanup must not keep calling
@@ -6438,11 +6440,15 @@ export class ModerationEngine {
   ): Promise<void> {
     actions.muted = true;
     if (!settings.attemptDeleteOnMute) return;
-    if (!this.allowDestructiveDelete(event.id, "mute")) return;
     const ids = this.resolveDeleteIds(event.id, event.conversationId, {
       sequenceId: event.sequenceId,
       rawSequenceId: event.rawSequenceId,
     });
+    const chatDeleteReady =
+      !isChatGroupId(event.conversationId) || Boolean(ids.sequenceId || ids.rawSequenceId);
+    if (chatDeleteReady && !this.allowDestructiveDelete(event.id, event.conversationId, "mute")) {
+      return;
+    }
     const result = await this.tryDelete(event.id, actions, {
       conversationId: event.conversationId,
       ...(ids.sequenceId ? { sequenceId: ids.sequenceId } : {}),
@@ -6495,6 +6501,7 @@ export class ModerationEngine {
       | "live_event_max_age_ms"
       | "live_event_start_skew_ms"
       | "max_destructive_deletes"
+      | "max_destructive_deletes_process"
       | "destructive_delete_window_ms",
   ): number | undefined {
     const value = this.config.defaults.poll[key];
@@ -6502,24 +6509,42 @@ export class ModerationEngine {
     return Math.floor(value);
   }
 
-  /** Shared budget for mute suppression and command cleanup. Admin !purge is separate. */
-  private allowDestructiveDelete(eventId: string, reason: "mute" | "cleanup"): boolean {
-    const cap = this.pollNumber("max_destructive_deletes") ?? 20;
+  /**
+   * Per-chat budget for mute suppression and command cleanup, plus a higher
+   * process ceiling so a replay cannot fire hundreds of deletes. Admin !purge
+   * is separate. A full chat window does not spend another chat's budget.
+   */
+  private allowDestructiveDelete(
+    eventId: string,
+    conversationId: string,
+    reason: "mute" | "cleanup",
+  ): boolean {
+    const chatCap = this.pollNumber("max_destructive_deletes") ?? 20;
+    const processCap = this.pollNumber("max_destructive_deletes_process") ?? 60;
     const windowMs = this.pollNumber("destructive_delete_window_ms") ?? 60_000;
-    if (cap <= 0) return true;
+    if (chatCap <= 0 && processCap <= 0) return true;
     const now = Date.now();
+    const chatKey = conversationId || "_";
+    const chatTimes = (this.destructiveDeleteTimesByChat.get(chatKey) ?? []).filter(
+      (at) => now - at < windowMs,
+    );
     this.destructiveDeleteTimes = this.destructiveDeleteTimes.filter((at) => now - at < windowMs);
-    if (this.destructiveDeleteTimes.length >= cap) {
+    const chatFull = chatCap > 0 && chatTimes.length >= chatCap;
+    const processFull = processCap > 0 && this.destructiveDeleteTimes.length >= processCap;
+    if (chatFull || processFull) {
       if (!this.destructiveDeleteCapLogged) {
         this.destructiveDeleteCapLogged = true;
         log.warn(
-          `Destructive delete cap reached (${cap} per ${windowMs}ms); skipping further mute and command-cleanup deletes.`,
+          `Destructive delete cap reached (chat ${chatCap}, process ${processCap} per ${windowMs}ms); skipping further mute and command-cleanup deletes.`,
         );
       }
       log.warn(`Skipped ${reason} delete of ${eventId}: destructive delete cap reached.`);
+      this.destructiveDeleteTimesByChat.set(chatKey, chatTimes);
       return false;
     }
     this.destructiveDeleteCapLogged = false;
+    chatTimes.push(now);
+    this.destructiveDeleteTimesByChat.set(chatKey, chatTimes);
     this.destructiveDeleteTimes.push(now);
     return true;
   }
@@ -6713,7 +6738,7 @@ export class ModerationEngine {
       });
       return;
     }
-    if (!this.allowDestructiveDelete(target.eventId, "cleanup")) return;
+    if (!this.allowDestructiveDelete(target.eventId, conversationId, "cleanup")) return;
     const sequenceId = resolved.sequenceId || resolved.rawSequenceId || "";
     const result = await this.tryDelete(target.eventId, actions, {
       conversationId,

@@ -134,8 +134,13 @@ export interface DefaultsConfig {
      * when they fall outside the live max-age window. Default 2 minutes.
      */
     live_event_start_skew_ms?: number;
-    /** Mute-suppression and command-cleanup deletes allowed in one window. */
+    /** Mute-suppression and command-cleanup deletes allowed in one chat per window. */
     max_destructive_deletes?: number;
+    /**
+     * Process-wide ceiling for those same deletes in one window.
+     * Default 60. A full chat budget does not spend another chat's budget.
+     */
+    max_destructive_deletes_process?: number;
     /** Window for {@link max_destructive_deletes}. Default 60 seconds. */
     destructive_delete_window_ms?: number;
   };
