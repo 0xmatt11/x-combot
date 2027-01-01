@@ -252,6 +252,33 @@ describe("troll mode", () => {
     expect(client.sent.some((row) => row.text.includes("is not on the troll list."))).toBe(false);
   });
 
+  it("does not remove a stored handle when a numeric id or reply names a different user", async () => {
+    const other: XUser = { id: "1888000111222333444", username: "bob", name: "Other Bob" };
+    const { engine, client, store } = setup();
+    store.addTrollTarget(groupId, bob.id, "bob");
+    client.users.set(bob.id, { ...bob, username: "bob-old" });
+    client.addUser(other);
+
+    await engine.processEvent(
+      message({ id: "id-other", senderId: alice.id, text: `!untroll ${other.id}` }),
+    );
+    expect(store.getTrollTarget(groupId, bob.id)?.userId).toBe(bob.id);
+    expect(client.sent.at(-1)?.text).toContain("@bob is not on the troll list.");
+
+    await engine.processEvent(
+      message({
+        id: "reply-other",
+        senderId: alice.id,
+        text: "!untroll",
+        replyToSenderId: other.id,
+        sender: alice,
+      }),
+    );
+    expect(store.getTrollTarget(groupId, bob.id)?.userId).toBe(bob.id);
+    expect(store.listTrollTargets(groupId).map((row) => row.userId)).toEqual([bob.id]);
+    expect(client.sent.at(-1)?.text).toContain("@bob is not on the troll list.");
+  });
+
   it("turns a display name and a numeric id off with !troll off", async () => {
     const { engine, client, store } = setup();
     client.addUser({ id: snowflake });

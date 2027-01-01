@@ -2958,7 +2958,7 @@ export class ModerationEngine {
     );
     const existing =
       (resolved?.id ? this.store.getTrollTarget(conversationId, resolved.id) : undefined) ??
-      this.storedTrollTargetForHandle(conversationId, command.target, resolved);
+      this.storedTrollTargetForHandle(conversationId, command.target);
     if (!existing) {
       if (!resolved?.id) {
         if (!command.target) {
@@ -3089,22 +3089,16 @@ export class ModerationEngine {
   }
 
   /**
-   * When an untroll handle does not resolve, or X returns a different id,
-   * match the stored `troll_targets.username` for this conversation.
+   * When an untroll names a handle and X lookup fails or returns a different
+   * id, match the stored `troll_targets.username` for this conversation.
+   * Numeric ids and reply targets stay identity-only so a reused handle
+   * cannot remove a different stored person.
    */
-  private storedTrollTargetForHandle(
-    conversationId: string,
-    target: UserRef | undefined,
-    resolved: XUser | undefined,
-  ) {
-    const needles = [target?.username, resolved?.username, target?.raw];
-    for (const needle of needles) {
-      const handle = trollUsernameNeedle(needle);
-      if (!handle) continue;
-      const stored = this.store.getTrollTargetByUsername(conversationId, handle);
-      if (stored) return stored;
-    }
-    return undefined;
+  private storedTrollTargetForHandle(conversationId: string, target: UserRef | undefined) {
+    if (!target?.username || target.id) return undefined;
+    const handle = trollUsernameNeedle(target.username);
+    if (!handle) return undefined;
+    return this.store.getTrollTargetByUsername(conversationId, handle);
   }
 
   /**
