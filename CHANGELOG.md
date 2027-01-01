@@ -19,6 +19,7 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 
 ### Internal
 
+- Chat polling compares watermarks as snowflake ids, so a deleted cursor event cannot replay months of history. A missing watermark reseeds to the newest listed event and treats nothing as new when nothing newer exists. Live handlers skip stale joins, leaves, commands, mute deletes, and command cleanup, while still recording history. Mute and cleanup deletes share a per-window cap.
 - That interval is stored in the bot database. A restart and an automatic update keep it. A value saved from the menu is the interval that runs, including when `CHAT_POLL_INTERVAL_MS` is set. With no saved value, that variable still wins over `activity.poll_interval_ms`. The menu accepts 30 seconds through 15 minutes. The screen and the confirmation say which interval will run.
 - Tapping a welcome-check time confirms that choice again when the screen text is unchanged.
 - Updater test runs keep Vitest's API token outside the checkout. The updater unit sets HOME to the install directory, and Vitest writes `$HOME/.local/share/vitest/.vitest-secret-token` when `XDG_DATA_HOME` is unset. `.local/` is gitignored, so a leftover directory is not a local edit once this commit is checked out. The updater already running decides dirtiness from the gitignore in the tree now, so a checkout that already contains `.local` has to have that directory moved once before this commit can apply.

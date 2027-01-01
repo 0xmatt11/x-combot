@@ -1540,5 +1540,8 @@ describe("collectNewEvents", () => {
     }));
     expect(collectNewEvents(events, "1").map((event) => event.id)).toEqual(["2", "3"]);
     expect(collectNewEvents(events, "3")).toEqual([]);
+    expect(collectNewEvents(events, "9")).toEqual([]);
+    expect(collectNewEvents(events, "0").map((event) => event.id)).toEqual(["1", "2", "3"]);
+    expect(collectNewEvents(events, "missing")).toEqual([]);
   });
 });
