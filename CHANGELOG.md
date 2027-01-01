@@ -13,12 +13,14 @@ If the checkout has no git tag, the running version is `package.json` `version`.
 
 ### Public
 
+- An optional Discord bridge can copy messages both ways between one encrypted X Chat group and one Discord channel. It stays off until a Discord bot token and a links file are set.
 - A reply to one of the bot's messages is answered the same way as `@bot`. A `!command` reply still runs as that command. `llm.reply_wake` is on by default; `!set llm_reply_wake off` turns it off in one chat.
 - The owner's private menu shows how often a missed join is checked, and the owner can change it. A time saved there is the interval the bot uses. The new time is used on the next check.
 - Tapping a welcome-check time confirms that choice, marks it, and points back. Tapping the same time again confirms it again.
 
 ### Internal
 
+- The Discord bridge runs inside the x-combot process and reuses the existing Chat read and send path. It does not open a second X login and does not add Chat polling.
 - Chat polling compares watermarks as snowflake ids, so a deleted cursor event cannot replay months of history. A missing watermark reseeds to the newest listed event and treats nothing as new when nothing newer exists. Live handlers skip stale joins, leaves, commands, mute deletes, and command cleanup, while still recording history. Mute and cleanup deletes share a per-chat window and a higher process-wide ceiling.
 - That interval is stored in the bot database. A restart and an automatic update keep it. A value saved from the menu is the interval that runs, including when `CHAT_POLL_INTERVAL_MS` is set. With no saved value, that variable still wins over `activity.poll_interval_ms`. The menu accepts 30 seconds through 15 minutes. The screen and the confirmation say which interval will run.
 - Tapping a welcome-check time confirms that choice again when the screen text is unchanged.

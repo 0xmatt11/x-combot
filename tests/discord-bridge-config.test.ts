@@ -1,0 +1,126 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  defaultDiscordBridgeConfigPath,
+  loadDiscordBridgeConfig,
+  parseBridgeDirection,
+  parseDiscordBridgeConfig,
+  resolveDiscordBridgeConfigPath,
+} from "../src/discord-bridge/config.js";
+import { discordBridgeWouldStart } from "../src/discord-bridge/start.js";
+
+describe("discord bridge config", () => {
+  it("defaults Direction to Bidirectional and accepts Telecord-style keys", () => {
+    const parsed = parseDiscordBridgeConfig({
+      Links: [
+        {
+          XConversationId: "g2029561975647150382",
+          DiscordChannelId: "123456789012345678",
+        },
+      ],
+    });
+    expect(parsed.links).toEqual([
+      {
+        xConversationId: "g2029561975647150382",
+        discordChannelId: "123456789012345678",
+        direction: "Bidirectional",
+      },
+    ]);
+    expect(parsed.ignoreBots).toBe(true);
+    expect(parsed.relayOwnXPosts).toBe(false);
+    expect(parsed.useWebhooks).toBe(true);
+  });
+
+  it("reads nested Bridge.Links and string Discord ids", () => {
+    const parsed = parseDiscordBridgeConfig({
+      Bridge: {
+        Links: [
+          {
+            Direction: "ToDiscord",
+            DiscordChannelID: "123456789012345678",
+            XConversationId: "g2029561975647150382",
+          },
+        ],
+      },
+    });
+    expect(parsed.links[0]?.direction).toBe("ToDiscord");
+    expect(parsed.links[0]?.discordChannelId).toBe("123456789012345678");
+  });
+
+  it("rejects a Discord channel id written as a JSON number", () => {
+    expect(() =>
+      parseDiscordBridgeConfig({
+        Links: [
+          {
+            XConversationId: "g2029561975647150382",
+            DiscordChannelId: 123456789012345678,
+          },
+        ],
+      }),
+    ).toThrow(/DiscordChannelId/);
+  });
+
+  it("parses Direction case-insensitively and rejects unknown values", () => {
+    expect(parseBridgeDirection("tox")).toBe("ToX");
+    expect(parseBridgeDirection("ToDiscord")).toBe("ToDiscord");
+    expect(parseBridgeDirection(undefined)).toBe("Bidirectional");
+    expect(parseBridgeDirection("sideways")).toBeUndefined();
+    expect(() =>
+      parseDiscordBridgeConfig({
+        Links: [
+          {
+            XConversationId: "g2029561975647150382",
+            DiscordChannelId: "123456789012345678",
+            Direction: "sideways",
+          },
+        ],
+      }),
+    ).toThrow(/Direction/);
+  });
+
+  it("rejects a placeholder Discord channel and a classic DM id", () => {
+    expect(() =>
+      parseDiscordBridgeConfig({
+        Links: [
+          {
+            XConversationId: "g2029561975647150382",
+            DiscordChannelId: "REPLACE_WITH_DISCORD_CHANNEL_ID",
+          },
+        ],
+      }),
+    ).toThrow(/DiscordChannelId/);
+    expect(() =>
+      parseDiscordBridgeConfig({
+        Links: [{ XConversationId: "12345", DiscordChannelId: "123456789012345678" }],
+      }),
+    ).toThrow(/XConversationId/);
+  });
+
+  it("loads a file and stays off when the token or config is missing", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "discord-bridge-"));
+    const databasePath = path.join(dir, "bot.sqlite");
+    const configPath = defaultDiscordBridgeConfigPath(databasePath);
+    expect(resolveDiscordBridgeConfigPath(databasePath, {})).toBe(configPath);
+    expect(discordBridgeWouldStart(databasePath, {}).reason).toBe("DISCORD_BOT_TOKEN unset");
+
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        Links: [
+          {
+            XConversationId: "g2029561975647150382",
+            DiscordChannelId: "123456789012345678",
+            Direction: "Bidirectional",
+          },
+        ],
+      }),
+    );
+    expect(discordBridgeWouldStart(databasePath, {}).reason).toBe("DISCORD_BOT_TOKEN unset");
+    const ready = discordBridgeWouldStart(databasePath, { DISCORD_BOT_TOKEN: "token" });
+    expect(ready.reason).toBeUndefined();
+    expect(ready.config?.links).toHaveLength(1);
+    expect(loadDiscordBridgeConfig(configPath).links[0]?.xConversationId).toBe("g2029561975647150382");
+  });
+});

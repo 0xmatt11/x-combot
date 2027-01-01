@@ -1,0 +1,13 @@
+{
+  "Links": [
+    {
+      "XConversationId": "g2029561975647150382",
+      "DiscordChannelId": "REPLACE_WITH_DISCORD_CHANNEL_ID",
+      "Direction": "Bidirectional"
+    }
+  ],
+  "IgnoreBots": true,
+  "RelayOwnXPosts": false,
+  "UseWebhooks": true,
+  "DiscordMaxUploadBytes": 10485760
+}
