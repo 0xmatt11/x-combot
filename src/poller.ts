@@ -112,7 +112,7 @@ export class Poller {
         paginationToken: token,
       });
       events.push(...listed.events);
-      if (!watermark || watermark === "empty" || events.some((event) => event.id === watermark)) {
+      if (!watermark || watermark === "empty" || dmEventsReachWatermark(events, watermark)) {
         this.catchup = undefined;
         return { events, found: true, more: false };
       }
@@ -161,9 +161,38 @@ export function shouldPollClassicDms(options: {
 
 export function collectNewEvents(eventsNewestFirst: DmEvent[], watermarkId: string): DmEvent[] {
   const collected: DmEvent[] = [];
+  let reached = watermarkId === "empty";
   for (const event of eventsNewestFirst) {
-    if (event.id === watermarkId) break;
+    if (dmEventAtOrBeforeWatermark(event.id, watermarkId)) {
+      reached = true;
+      break;
+    }
     collected.push(event);
   }
+  // A missing watermark must not turn the whole fetched window into "new".
+  if (!reached) {
+    if (
+      /^\d+$/.test(watermarkId) &&
+      collected.length > 0 &&
+      collected.every((event) => /^\d+$/.test(event.id) && BigInt(event.id) > BigInt(watermarkId))
+    ) {
+      return collected.reverse();
+    }
+    return [];
+  }
   return collected.reverse();
+}
+
+function dmEventsReachWatermark(events: readonly DmEvent[], watermarkId: string): boolean {
+  return events.some((event) => dmEventAtOrBeforeWatermark(event.id, watermarkId));
+}
+
+function dmEventAtOrBeforeWatermark(eventId: string, watermarkId: string): boolean {
+  if (eventId === watermarkId) return true;
+  if (!/^\d+$/.test(eventId) || !/^\d+$/.test(watermarkId)) return false;
+  try {
+    return BigInt(eventId) <= BigInt(watermarkId);
+  } catch {
+    return false;
+  }
 }

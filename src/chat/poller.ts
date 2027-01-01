@@ -763,6 +763,7 @@ export class ChatPoller {
     let handledThrough: string | undefined;
     let failed = false;
     let handlerError: unknown;
+    let staleSkipped = 0;
     const events = !watermark && pending
       ? pulled.events.filter((event) => eventMatchesRetry(event, pending))
       : pulled.events;
@@ -770,7 +771,8 @@ export class ChatPoller {
       this.recordStreamMiss(event);
       try {
         if (!wakeCounts) {
-          await this.engine.processEvent(event);
+          const actions = await this.engine.processEvent(event);
+          if (actions?.stale) staleSkipped += 1;
         } else {
           const disposition = wakeCommandDisposition(
             this.store,
@@ -783,8 +785,11 @@ export class ChatPoller {
             wakeCounts.stale += 1;
           } else {
             const actions = await this.engine.processEvent(event);
+            if (actions?.stale) staleSkipped += 1;
             if (disposition === "handled") wakeCounts.alreadyHandled += 1;
-            else if (disposition === "fresh" && actions.replies.length > 0) wakeCounts.answered += 1;
+            else if (disposition === "fresh" && (actions?.replies.length ?? 0) > 0) {
+              wakeCounts.answered += 1;
+            }
           }
         }
         handledThrough = event.rawSequenceId ?? event.sequenceId ?? event.id;
@@ -798,6 +803,9 @@ export class ChatPoller {
         log.error(`Chat poll handler failed for ${conversationId} event=${event.id}`, error);
         break;
       }
+    }
+    if (staleSkipped > 0) {
+      log.warn(`skipped ${staleSkipped} stale events`);
     }
     if (!failed && pending && pending.size === 0) this.activityRetries.delete(conversationId);
     // Advance only through events that were handled or deliberately skipped.

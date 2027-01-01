@@ -951,6 +951,7 @@ describe("Chat transport into the moderation engine", () => {
       data: [
         { id: "evt-2", sender_id: "alice-1", encoded_event: "b64-help" },
         { id: "evt-dead", sender_id: "alice-1", encoded_event: "b64-dead" },
+        { id: "evt-1", sender_id: "alice-1", encoded_event: "b64-old" },
       ],
       meta: { conversation_key_events: ["key-old"] },
     });
@@ -960,13 +961,15 @@ describe("Chat transport into the moderation engine", () => {
   });
 
   it("advances a watermark that has fallen off the latest pages", async () => {
-    const { http, poller, store } = setup();
+    const { http, cipher, poller, store } = setup();
     store.setWatermark(`chat_events:${GROUP}`, "evt-ancient");
     http.pages.push({
       data: [{ id: "evt-9", sender_id: "alice-1", encoded_event: "b64-help" }],
     });
     await poller.pollOnce();
     expect(store.getWatermark(`chat_events:${GROUP}`)).toBe("evt-9");
+    expect(cipher.texts).toEqual([]);
+    expect(http.sends).toHaveLength(0);
     expect(http.pages).toHaveLength(0);
 
     http.pages.push({

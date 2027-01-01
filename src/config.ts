@@ -51,6 +51,7 @@ export const DEFAULT_LLM_CONFIG: LlmConfig = {
   enabled: true,
   allow: "everyone",
   wake_prefixes: ["!ask", "@bot"],
+  reply_wake: true,
   context_mode: "recent",
   none_recent_messages: 3,
   recent_messages: 20,
@@ -75,6 +76,11 @@ export function loadDefaults(configPath: string): DefaultsConfig {
   parsed.filters ??= [];
   parsed.poll ??= { interval_ms: 12_000, max_results: 50 };
   parsed.poll.chat_idle_max_ms ??= 120_000;
+  parsed.poll.live_event_max_age_ms ??= 30 * 60 * 1000;
+  parsed.poll.live_event_start_skew_ms ??= 2 * 60 * 1000;
+  parsed.poll.max_destructive_deletes ??= 20;
+  parsed.poll.max_destructive_deletes_process ??= 60;
+  parsed.poll.destructive_delete_window_ms ??= 60_000;
   parsed.activity = normalizeActivityConfig(parsed.activity);
   parsed.delete ??= {
     attempt_on_filter: true,
@@ -134,6 +140,7 @@ export function resolveConversationConfig(
     llmMaxReplyChars: llm.max_reply_chars,
     llmMaxPages: llm.max_pages,
     llmWakePrefixes: llm.wake_prefixes,
+    llmReplyWake: override?.llm_reply_wake ?? llm.reply_wake !== false,
     llmSystemPrompt: llm.system_prompt,
     boobsEnabled: boobs.enabled,
     boobsVision: boobs.vision === true,
