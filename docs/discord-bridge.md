@@ -33,7 +33,9 @@ Copy `config/discord-bridge.example.json` to the links file. The default path si
   ],
   "IgnoreBots": true,
   "RelayOwnXPosts": false,
-  "UseWebhooks": true
+  "UseWebhooks": true,
+  "ModerateDiscordRelays": false,
+  "RelayDeletedXMessages": true
 }
 ```
 
@@ -45,13 +47,16 @@ Restart x-combot after the token and config are in place. The bridge starts from
 
 ## What is copied
 
-X → Discord posts `**@handle (X):** text`. When the bot has Manage Webhooks, the same text is posted through a channel webhook named for the X sender. Discord markdown in the X text is escaped, including `[label](url)` masked links. `@everyone`, `@here`, role pings, and user pings are neutralized, and Discord is told to parse no mentions.
-
-If the moderator deleted the X message for a filter, flood, or mute, the bridge does not copy that message and does not decrypt its media for Discord. If the delete failed or was skipped, the message is still in the X group and is copied as usual.
+X → Discord posts `**@handle (X):** text`. When the bot has Manage Webhooks, the same text is posted through a channel webhook named for the X sender. Discord markdown in the X text is escaped. `@everyone`, `@here`, role pings, and user pings are neutralized, and Discord is told to parse no mentions.
 
 Decrypted Chat images, video, and files are attached when they fit Discord's upload cap (`DiscordMaxUploadBytes`, default 10 MiB). A larger file becomes a text marker.
 
-Discord → X posts `[Discord] DisplayName: text` through x-combot's existing Chat send. Images, video, and audio use Chat media upload. Other files become a short text note. Before each send, the destination group's filters are applied to the text and captions. A hit the X path would delete is dropped, and the bot does not post a warning. When flood protection is on, Discord relay volume counts against that chat rather than the bot user. Relay does not stand in for a muted X member: a Discord display name or username that matches a muted member's handle is dropped. Discord user ids are not treated as X user ids.
+Discord → X posts `[Discord] DisplayName: text` through x-combot's existing Chat send. Images, video, and audio use Chat media upload. Other files become a short text note.
+
+The default is a plain Telecord-style relay:
+
+- `ModerateDiscordRelays` is `false`. Discord text and media are copied into the X group as the bot. The group's filters, flood checks, and mutes do not run on that relayed content. Set it to `true` to drop Discord text that matches the group's filters and to count Discord relay volume against that group's flood window. X user mutes still do not apply, because a Discord author is not an X member.
+- `RelayDeletedXMessages` is `true`. X → Discord copies a message even when the bot then deletes it for a filter, flood, or mute hit. Set it to `false` to skip the Discord copy after a successful moderation delete.
 
 ## Loop prevention
 
