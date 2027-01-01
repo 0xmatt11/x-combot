@@ -160,11 +160,153 @@ describe("troll mode", () => {
     );
     expect(client.sent.at(-1)?.text).toBe("@alice Troll mode off for @bob. Troll list is empty.");
     expect(client.sent.some((row) => row.text.includes("Troll mode stays on."))).toBe(true);
+    expect(
+      client.sent.some((row) =>
+        row.text.includes("!untroll @user or !troll off @user removes someone."),
+      ),
+    ).toBe(true);
     expect(client.sent.some((row) => row.text.includes("Still trolling."))).toBe(true);
     expect(client.sent.some((row) => row.text.includes("Enabled: @bob."))).toBe(true);
     expect(client.sent.some((row) => row.text.includes("@alice is not on the troll list."))).toBe(
       true,
     );
+  });
+
+  it("turns one person off with !troll off @user and !troll @user off", async () => {
+    const { engine, client, store } = setup();
+    await engine.processEvent(message({ id: "on", senderId: alice.id, text: "!troll @bob" }));
+    await engine.processEvent(message({ id: "off-lead", senderId: alice.id, text: "!troll off @bob" }));
+    expect(store.listTrollTargets(groupId)).toEqual([]);
+    expect(client.sent.at(-1)?.text).toBe("@alice Troll mode off for @bob. Troll list is empty.");
+
+    await engine.processEvent(message({ id: "on-2", senderId: alice.id, text: "!troll @bob" }));
+    await engine.processEvent(
+      message({ id: "off-trail", senderId: owner.id, text: "/TROLL @bob OFF" }),
+    );
+    expect(store.listTrollTargets(groupId)).toEqual([]);
+    expect(client.sent.at(-1)?.text).toBe("@owner Troll mode off for @bob. Troll list is empty.");
+
+    await engine.processEvent(message({ id: "on-3", senderId: alice.id, text: "!troll @bob" }));
+    await engine.processEvent(
+      message({ id: "status-on", senderId: owner.id, text: "!status" }),
+    );
+    expect(client.sent.at(-1)?.text).toMatch(/This chat:.*troll @bob/);
+    await engine.processEvent(
+      message({ id: "off-status", senderId: alice.id, text: "!troll off @bob" }),
+    );
+    await engine.processEvent(
+      message({ id: "status-off", senderId: owner.id, text: "!status" }),
+    );
+    expect(store.listTrollTargets(groupId)).toEqual([]);
+    expect(client.sent.at(-1)?.text).toMatch(/This chat:.*troll off/);
+    expect(client.sent.at(-1)?.text).not.toMatch(/troll @bob/);
+  });
+
+  it("clears the named list and troll-all with !troll off all and !troll all off", async () => {
+    const { engine, client, store } = setup();
+    await engine.processEvent(message({ id: "on-bob", senderId: alice.id, text: "!troll @bob" }));
+    await engine.processEvent(message({ id: "all", senderId: alice.id, text: "!troll all" }));
+    expect(store.isTrollAllEnabled(groupId)).toBe(true);
+    await engine.processEvent(message({ id: "held", senderId: alice.id, text: "!troll off" }));
+    expect(store.listTrollTargets(groupId).map((row) => row.userId)).toEqual([bob.id]);
+    expect(store.isTrollAllEnabled(groupId)).toBe(true);
+    expect(client.sent.at(-1)?.text).toContain("!untroll all or !troll off all turns it off.");
+
+    await engine.processEvent(message({ id: "off-all", senderId: alice.id, text: "!troll off all" }));
+    expect(store.listTrollTargets(groupId)).toEqual([]);
+    expect(store.isTrollAllEnabled(groupId)).toBe(false);
+    expect(client.sent.at(-1)?.text).toBe(
+      "@alice Troll list cleared. Troll all: off. Troll list is empty.",
+    );
+
+    await engine.processEvent(message({ id: "on-bob-2", senderId: alice.id, text: "!troll @bob" }));
+    await engine.processEvent(message({ id: "all-2", senderId: alice.id, text: "!troll all" }));
+    await engine.processEvent(message({ id: "all-off", senderId: owner.id, text: "!troll all off" }));
+    expect(store.listTrollTargets(groupId)).toEqual([]);
+    expect(store.isTrollAllEnabled(groupId)).toBe(false);
+    expect(client.sent.at(-1)?.text).toBe(
+      "@owner Troll list cleared. Troll all: off. Troll list is empty.",
+    );
+  });
+
+  it("removes a stored handle when X lookup fails or returns a different id", async () => {
+    const { engine, client, store } = setup();
+    store.addTrollTarget(groupId, bob.id, "bob");
+    client.users.delete("bob");
+    await engine.processEvent(
+      message({ id: "off-miss", senderId: alice.id, text: "!troll off @bob" }),
+    );
+    expect(store.listTrollTargets(groupId)).toEqual([]);
+    expect(client.sent.at(-1)?.text).toBe("@alice Troll mode off for @bob. Troll list is empty.");
+
+    store.addTrollTarget(groupId, bob.id, "bob");
+    client.users.set(bob.id, bob);
+    client.addUser({ id: "u-other", username: "bob", name: "Other Bob" });
+    await engine.processEvent(
+      message({ id: "off-wrong-id", senderId: alice.id, text: "!untroll @Bob" }),
+    );
+    expect(store.getTrollTarget(groupId, bob.id)).toBeUndefined();
+    expect(store.listTrollTargets(groupId)).toEqual([]);
+    expect(client.sent.at(-1)?.text).toBe("@alice Troll mode off for @bob. Troll list is empty.");
+    expect(client.sent.some((row) => row.text.includes("Could not resolve that user."))).toBe(false);
+    expect(client.sent.some((row) => row.text.includes("is not on the troll list."))).toBe(false);
+  });
+
+  it("does not remove a stored handle when a numeric id or reply names a different user", async () => {
+    const other: XUser = { id: "1888000111222333444", username: "bob", name: "Other Bob" };
+    const { engine, client, store } = setup();
+    store.addTrollTarget(groupId, bob.id, "bob");
+    client.users.set(bob.id, { ...bob, username: "bob-old" });
+    client.addUser(other);
+
+    await engine.processEvent(
+      message({ id: "id-other", senderId: alice.id, text: `!untroll ${other.id}` }),
+    );
+    expect(store.getTrollTarget(groupId, bob.id)?.userId).toBe(bob.id);
+    expect(client.sent.at(-1)?.text).toContain("@bob is not on the troll list.");
+
+    await engine.processEvent(
+      message({
+        id: "reply-other",
+        senderId: alice.id,
+        text: "!untroll",
+        replyToSenderId: other.id,
+        sender: alice,
+      }),
+    );
+    expect(store.getTrollTarget(groupId, bob.id)?.userId).toBe(bob.id);
+    expect(store.listTrollTargets(groupId).map((row) => row.userId)).toEqual([bob.id]);
+    expect(client.sent.at(-1)?.text).toContain("@bob is not on the troll list.");
+  });
+
+  it("turns a display name and a numeric id off with !troll off", async () => {
+    const { engine, client, store } = setup();
+    client.addUser({ id: snowflake });
+    await engine.processEvent(
+      message({
+        id: "name-on",
+        senderId: alice.id,
+        text: "!troll Bobby Tables",
+        participants: [{ id: bob.id, name: "Bobby Tables" }],
+      }),
+    );
+    await engine.processEvent(
+      message({
+        id: "name-off",
+        senderId: alice.id,
+        text: "!troll off Bobby Tables",
+        participants: [{ id: bob.id, name: "Bobby Tables" }],
+      }),
+    );
+    expect(store.listTrollTargets(groupId)).toEqual([]);
+
+    await engine.processEvent(
+      message({ id: "id-on", senderId: alice.id, text: `!troll ${snowflake}` }),
+    );
+    await engine.processEvent(
+      message({ id: "id-off", senderId: alice.id, text: `!troll ${snowflake} off` }),
+    );
+    expect(store.listTrollTargets(groupId)).toEqual([]);
   });
 
   it("does not reset the cooldown when !troll names someone again, and adding someone else keeps them", async () => {
@@ -369,12 +511,12 @@ describe("troll mode", () => {
     expect(loaded.help).toMatch(/!troll @user/);
     expect(loaded.help).toMatch(/!troll all/);
     expect(loaded.help).toMatch(/!untroll @user/);
+    expect(loaded.help).toMatch(/!troll off @user/);
     expect(loaded.help).toMatch(/!untroll all/);
     expect(loaded.help).toMatch(/!untroll clear/);
     expect(loaded.help).toMatch(/who is enabled/);
     expect(loaded.help).toMatch(/reply to the bot/);
     expect(loaded.help).toMatch(/!request answer is not roasted/);
-    expect(loaded.help).not.toMatch(/!troll off/);
   });
 
   it("adds a second target without clearing the first and roasts each on their own cooldown", async () => {
@@ -480,7 +622,7 @@ describe("troll mode", () => {
     await engine.processEvent(message({ id: "on-alice-3", senderId: alice.id, text: "!troll @alice" }));
     await engine.processEvent(message({ id: "bare", senderId: alice.id, text: "!untroll" }));
     expect(client.sent.at(-1)?.text).toBe(
-      "@alice Still trolling. Enabled: @bob, @alice. !untroll @user removes someone.",
+      "@alice Still trolling. Enabled: @bob, @alice. !untroll @user or !troll off @user removes someone.",
     );
     expect(store.listTrollTargets(groupId).map((row) => row.userId)).toEqual([bob.id, alice.id]);
     await engine.processEvent(message({ id: "one", senderId: alice.id, text: "!untroll @bob" }));

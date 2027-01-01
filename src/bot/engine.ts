@@ -2885,16 +2885,17 @@ export class ModerationEngine {
   }
 
   /**
-   * `!troll off` does not clear anyone and does not turn troll-all off.
-   * `!untroll` naming that person removes them from the named list.
-   * `!untroll all` (or `clear`) clears that list and turns troll-all off.
+   * Bare `!troll off` does not clear anyone and does not turn troll-all off.
+   * `!troll off @user` and `!untroll @user` remove that person.
+   * `!troll off all` and `!untroll all` (or `clear`) clear that list and
+   * turn troll-all off.
    */
   private async replyTrollHeld(conversationId: string, actions: EngineActions): Promise<void> {
     const list = await this.trollListSentence(conversationId);
     if (list.all) {
       await this.reply(
         conversationId,
-        `Troll all stays on. ${list.text} !untroll all turns it off.`,
+        `Troll all stays on. ${list.text} !untroll all or !troll off all turns it off.`,
         actions,
       );
       return;
@@ -2905,7 +2906,7 @@ export class ModerationEngine {
     }
     await this.reply(
       conversationId,
-      `Troll mode stays on. ${list.text} !untroll @user removes someone.`,
+      `Troll mode stays on. ${list.text} !untroll @user or !troll off @user removes someone.`,
       actions,
     );
   }
@@ -2943,33 +2944,68 @@ export class ModerationEngine {
       const allNote = list.all ? " Troll all: on." : "";
       await this.reply(
         conversationId,
-        `Still trolling.${allNote} ${list.text} !untroll @user removes someone.`,
+        `Still trolling.${allNote} ${list.text} !untroll @user or !troll off @user removes someone.`,
         actions,
       );
       return;
     }
-    const user = await this.resolveTrollUser(command.target, event, actions, "untroll");
-    if (!user?.id) return;
-    const existing = this.store.getTrollTarget(conversationId, user.id);
+    const resolved = await this.resolveTrollUser(
+      command.target,
+      event,
+      actions,
+      "untroll",
+      false,
+    );
+    const existing =
+      (resolved?.id ? this.store.getTrollTarget(conversationId, resolved.id) : undefined) ??
+      this.storedTrollTargetForHandle(conversationId, command.target);
+    if (!existing) {
+      if (!resolved?.id) {
+        if (!command.target) {
+          await this.reply(
+            conversationId,
+            "Who? `!untroll @user` or `!troll off @user` removes that person. Bare `!untroll` lists who is enabled.",
+            actions,
+          );
+          return;
+        }
+        await this.reply(conversationId, "Could not resolve that user.", actions);
+        return;
+      }
+      const storedHandle =
+        resolved.username && !isNumericUserId(resolved.username)
+          ? resolved.username.replace(/^@/, "")
+          : undefined;
+      const label = await this.trollLabel(
+        { userId: resolved.id, username: storedHandle },
+        conversationId,
+        resolved,
+      );
+      const named = await this.trollListSentence(conversationId);
+      const lead = named.all
+        ? `${label} is not on the named list. Troll all: on.`
+        : `${label} is not on the troll list.`;
+      await this.reply(conversationId, `${lead} ${named.text}`, actions);
+      return;
+    }
+    const user =
+      resolved?.id === existing.userId
+        ? resolved
+        : {
+            id: existing.userId,
+            ...(existing.username ? { username: existing.username } : {}),
+          };
     const storedHandle =
-      existing?.username ??
+      existing.username ??
       (user.username && !isNumericUserId(user.username)
         ? user.username.replace(/^@/, "")
         : undefined);
     const label = await this.trollLabel(
-      { userId: user.id, username: storedHandle },
+      { userId: existing.userId, username: storedHandle },
       conversationId,
       user,
     );
-    if (!existing) {
-      const list = await this.trollListSentence(conversationId);
-      const lead = list.all
-        ? `${label} is not on the named list. Troll all: on.`
-        : `${label} is not on the troll list.`;
-      await this.reply(conversationId, `${lead} ${list.text}`, actions);
-      return;
-    }
-    this.store.removeTrollTarget(conversationId, user.id);
+    this.store.removeTrollTarget(conversationId, existing.userId);
     const list = await this.trollListSentence(conversationId);
     if (list.all) {
       await this.reply(
@@ -3053,17 +3089,32 @@ export class ModerationEngine {
   }
 
   /**
+   * When an untroll names a handle and X lookup fails or returns a different
+   * id, match the stored `troll_targets.username` for this conversation.
+   * Numeric ids and reply targets stay identity-only so a reused handle
+   * cannot remove a different stored person.
+   */
+  private storedTrollTargetForHandle(conversationId: string, target: UserRef | undefined) {
+    if (!target?.username || target.id) return undefined;
+    const handle = trollUsernameNeedle(target.username);
+    if (!handle) return undefined;
+    return this.store.getTrollTargetByUsername(conversationId, handle);
+  }
+
+  /**
    * `@handle` and numeric ids use the same lookup as moderation.
    * Anything else is matched against a display name already on the event
    * or a name this process has resolved.
    * A bare `!troll` or `!untroll` can target the sender of a reply.
    * With no reply, those commands list who is enabled instead.
+   * `replyOnMiss` is false when the caller will try a stored-handle fallback.
    */
   private async resolveTrollUser(
     target: UserRef | undefined,
     event: DmEvent,
     actions: EngineActions,
     purpose: "troll" | "untroll" | "roast" | "obituary" = "troll",
+    replyOnMiss = true,
   ): Promise<XUser | undefined> {
     if (target?.id || target?.username) {
       try {
@@ -3091,20 +3142,24 @@ export class ModerationEngine {
           return { id: replyId };
         }
       }
-      await this.reply(
-        event.conversationId,
-        purpose === "untroll"
-          ? "Who? `!untroll @user` removes that person. Bare `!untroll` lists who is enabled."
-          : purpose === "roast"
-            ? "Who? `!roast @user` dunks that person once. Reply to their message or name them."
-            : purpose === "obituary"
-              ? "Who? `!obituary @user` roasts that person. A bare !obituary uses a reply, or you."
-              : "Who? `!troll @user` adds someone. Bare `!troll` lists who is enabled.",
-        actions,
-      );
+      if (replyOnMiss) {
+        await this.reply(
+          event.conversationId,
+          purpose === "untroll"
+            ? "Who? `!untroll @user` or `!troll off @user` removes that person. Bare `!untroll` lists who is enabled."
+            : purpose === "roast"
+              ? "Who? `!roast @user` dunks that person once. Reply to their message or name them."
+              : purpose === "obituary"
+                ? "Who? `!obituary @user` roasts that person. A bare !obituary uses a reply, or you."
+                : "Who? `!troll @user` adds someone. Bare `!troll` lists who is enabled.",
+          actions,
+        );
+      }
       return undefined;
     }
-    await this.reply(event.conversationId, "Could not resolve that user.", actions);
+    if (replyOnMiss) {
+      await this.reply(event.conversationId, "Could not resolve that user.", actions);
+    }
     return undefined;
   }
 
@@ -7779,6 +7834,13 @@ function trollStatusLabel(
 function trollHandleFromUser(user: { username?: string } | undefined): string | undefined {
   const name = user?.username?.replace(/^@/, "").trim();
   if (!name || /^\d+$/.test(name)) return undefined;
+  return name;
+}
+
+/** Handle used to match a stored troll row. Display names with spaces are skipped. */
+function trollUsernameNeedle(value: string | undefined): string | undefined {
+  const name = value?.trim().replace(/^@/, "");
+  if (!name || !/^[A-Za-z0-9_]{1,15}$/.test(name) || /^\d+$/.test(name)) return undefined;
   return name;
 }
 

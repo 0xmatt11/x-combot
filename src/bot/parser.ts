@@ -625,16 +625,41 @@ export function parseUserRef(raw: string): UserRef | undefined {
 
 /**
  * `!troll @user` adds that person. `!troll all` turns on troll-all for this
- * conversation. `off` is recognized so it is not a username, but it does not
- * stop troll mode. A bare `!troll` lists troll-all and who is named. A display
- * name that is not a single @handle is kept raw so the engine can match a
- * known name.
+ * conversation. `!troll off @user`, `!troll @user off`, `/troll off @user`,
+ * and the same forms with `all` remove a named person or clear the list,
+ * the same as `!untroll`. Bare `!troll off` is recognized so it is not a
+ * username; it does not by itself remove anyone. A bare `!troll` lists
+ * troll-all and who is named. A display name that is not a single @handle
+ * is kept raw so the engine can match a known name.
  */
 function parseTroll(rest: string): ParsedCommand {
   if (!rest) return { name: "troll" };
   if (/^off$/i.test(rest)) return { name: "troll", off: true };
   if (/^all$/i.test(rest)) return { name: "troll", all: true };
+  const removed = parseTrollOff(rest);
+  if (removed) return removed;
   return { name: "troll", target: trollTarget(rest) };
+}
+
+/**
+ * `!troll off @user`, `!troll @user off`, `!troll off all`, and
+ * `!troll all off`. Case-insensitive. Handle, display name, and id forms
+ * match `!untroll`.
+ */
+function parseTrollOff(rest: string): ParsedCommand | undefined {
+  const lead = rest.match(/^off(?:\s+([\s\S]+))?$/i);
+  if (lead) {
+    const tail = lead[1]?.trim() ?? "";
+    if (!tail) return { name: "troll", off: true };
+    if (/^all$/i.test(tail)) return { name: "untroll", all: true };
+    return { name: "untroll", target: trollTarget(tail) };
+  }
+  const trail = rest.match(/^([\s\S]+)\s+off$/i);
+  if (!trail) return undefined;
+  const head = trail[1]!.trim();
+  if (!head || /^off$/i.test(head)) return { name: "troll", off: true };
+  if (/^all$/i.test(head)) return { name: "untroll", all: true };
+  return { name: "untroll", target: trollTarget(head) };
 }
 
 /**
