@@ -1,10 +1,13 @@
 import fs from "node:fs";
+import { resolveConversationConfig } from "../config.js";
 import type { EngineActions, ModerationEngine } from "../bot/engine.js";
+import { floodDetectionEnabled } from "../bot/flood.js";
 import { defaultChatMediaRoot } from "../chat/media-backup.js";
 import type { ChatService } from "../chat/service.js";
 import { log } from "../log.js";
-import type { DmEvent } from "../types.js";
+import type { DefaultsConfig, DmEvent } from "../types.js";
 import type { Store } from "../store.js";
+import { discordTextHitsFilter } from "./moderation.js";
 import type { LiveXClient } from "../x/live-client.js";
 import type { XClient } from "../x/client.js";
 import {
@@ -12,15 +15,12 @@ import {
   resolveDiscordBridgeConfigPath,
   type DiscordBridgeConfig,
 } from "./config.js";
-import {
-  mutedXMemberMatchesNames,
-  type DiscordRelayModeration,
-} from "./moderation.js";
 import type { DiscordBridgeHandle } from "./runtime.js";
 
 export interface StartDiscordBridgeOptions {
   engine: ModerationEngine;
   store: Store;
+  defaults: DefaultsConfig;
   x: XClient;
   live: LiveXClient;
   chat: ChatService | undefined;
@@ -56,7 +56,7 @@ export function discordBridgeWouldStart(
   }
 }
 
-export function attachChatObserver(
+function attachChatObserver(
   engine: ModerationEngine,
   onEvent: (event: DmEvent, actions: EngineActions) => void,
 ): void {
@@ -70,23 +70,6 @@ export function attachChatObserver(
       log.warn("Discord bridge observer failed", error);
     }
     return actions;
-  };
-}
-
-export function discordRelayModerationFromStore(
-  store: Store,
-  engine: Pick<ModerationEngine, "conversationSettings" | "lookupSenderLabel">,
-): DiscordRelayModeration {
-  return {
-    settingsFor: (conversationId) => engine.conversationSettings(conversationId),
-    recordFloodEvent: (conversationId, userId, eventId, tsMs, windowMs) =>
-      store.recordFloodEvent(conversationId, userId, eventId, tsMs, windowMs),
-    mutedMemberMatches: (conversationId, names, nowMs) =>
-      mutedXMemberMatchesNames(
-        store.listActiveMuteUserIds(conversationId, nowMs),
-        names,
-        (userId) => engine.lookupSenderLabel(userId),
-      ),
   };
 }
 
@@ -121,7 +104,23 @@ export async function startDiscordBridge(
       x: options.x,
       isAuthorized: (conversationId) => options.store.isChatAuthorized(conversationId),
       lookupSenderLabel: (userId) => options.engine.lookupSenderLabel(userId),
-      moderation: discordRelayModerationFromStore(options.store, options.engine),
+      discordRelayBlocked: (conversationId, authorId, text, nowMs) => {
+        if (!decision.config?.moderateDiscordRelays) return false;
+        const settings = resolveConversationConfig(
+          options.defaults,
+          options.store.getSettings(conversationId),
+        );
+        if (discordTextHitsFilter(text, settings.filters)) return true;
+        if (!floodDetectionEnabled(settings.floodMaxMessages, settings.floodWindowMs)) return false;
+        const count = options.store.recordFloodEvent(
+          conversationId,
+          `discord:${authorId}`,
+          `discord:${authorId}:${nowMs}`,
+          nowMs,
+          settings.floodWindowMs,
+        );
+        return count > settings.floodMaxMessages;
+      },
       media: {
         mediaRoot: defaultChatMediaRoot(options.databasePath),
         maxBytes: decision.config.discordMaxUploadBytes,

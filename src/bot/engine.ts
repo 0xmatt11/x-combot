@@ -825,11 +825,6 @@ export class ModerationEngine {
     return this.chatHistory.latestSenderLabel(userId);
   }
 
-  /** Resolved moderation settings for one chat, including per-conversation overrides. */
-  conversationSettings(conversationId: string): ResolvedConversationConfig {
-    return this.conversationConfig(conversationId);
-  }
-
   private async handleIncoming(
     event: DmEvent,
     nowMs: number,
