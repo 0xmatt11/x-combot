@@ -11,7 +11,8 @@ import {
 import { log } from "../log.js";
 import type { EngineActions } from "../bot/engine.js";
 import type { DmEvent, OutboundAudio, OutboundImage, OutboundVideo, SendMessageResult } from "../types.js";
-import { shouldSkipDeletedXRelay } from "./moderation.js";
+import { shouldSkipDeletedXRelay, type DiscordRelayModeration } from "./moderation.js";
+import { relayDiscordPayloadToX } from "./to-x.js";
 import type { XClient } from "../x/client.js";
 import {
   directionAllowsToDiscord,
@@ -51,13 +52,7 @@ export interface DiscordBridgeRuntimeOptions {
   x: Pick<XClient, "sendMessage" | "sendImage" | "sendVideo" | "sendAudio" | "getUserById">;
   lookupSenderLabel?: (userId: string) => string | undefined;
   isAuthorized?: (conversationId: string) => boolean;
-  /** When ModerateDiscordRelays is on, return true to drop this Discord post. */
-  discordRelayBlocked?: (
-    conversationId: string,
-    authorId: string,
-    text: string,
-    nowMs: number,
-  ) => boolean;
+  moderation: DiscordRelayModeration;
   media: MediaResolveDeps;
   startedAtMs?: number;
   fetchImpl?: typeof fetch;
@@ -123,18 +118,6 @@ export async function startDiscordBridgeRuntime(
     };
     if (!shouldRelayDiscordToX(inbound, link, state()) || !link) return;
     if (options.isAuthorized && !options.isAuthorized(link.xConversationId)) return;
-    if (
-      options.config.moderateDiscordRelays &&
-      options.discordRelayBlocked?.(
-        link.xConversationId,
-        message.author.id,
-        message.content,
-        Date.now(),
-      )
-    ) {
-      log.info(`Discord bridge dropped a moderated Discord message in ${link.discordChannelId}.`);
-      return;
-    }
     forwardedDiscordIds.add(message.id);
     queue.enqueue(`discord:${message.id}`, async () => {
       await relayDiscordToX(message, link.xConversationId);
@@ -147,10 +130,40 @@ export async function startDiscordBridgeRuntime(
       globalName: message.author.globalName,
       username: message.author.username,
     });
-    const text = formatDiscordToX(display, message.content);
-    const chunks = splitXMessages(text);
     const progressKey = `discord:${message.id}`;
     const progress = sendProgress.get(progressKey) ?? { texts: 0, files: 0 };
+    if (options.config.moderateDiscordRelays) {
+      sendProgress.set(progressKey, progress);
+      const next = await relayDiscordPayloadToX(
+        {
+          id: message.id,
+          conversationId,
+          displayName: display,
+          username: message.author.username,
+          nick: message.member?.nickname,
+          globalName: message.author.globalName,
+          content: message.content,
+          attachments: [...message.attachments.values()].map((attachment) => ({
+            url: attachment.url,
+            name: attachment.name,
+            contentType: attachment.contentType,
+            size: attachment.size,
+          })),
+        },
+        {
+          x: options.x,
+          moderation: options.moderation,
+          fetchImpl: options.fetchImpl,
+          rememberSent,
+        },
+        progress,
+      );
+      sendProgress.set(progressKey, next);
+      sendProgress.delete(progressKey);
+      return;
+    }
+    const text = formatDiscordToX(display, message.content);
+    const chunks = splitXMessages(text);
     for (const chunk of chunks.slice(progress.texts)) {
       const sent = await options.x.sendMessage(conversationId, chunk);
       rememberSent(conversationId, sent);

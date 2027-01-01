@@ -47,7 +47,7 @@ Restart x-combot after the token and config are in place. The bridge starts from
 
 ## What is copied
 
-X → Discord posts `**@handle (X):** text`. When the bot has Manage Webhooks, the same text is posted through a channel webhook named for the X sender. Discord markdown in the X text is escaped. `@everyone`, `@here`, role pings, and user pings are neutralized, and Discord is told to parse no mentions.
+X → Discord posts `**@handle (X):** text`. When the bot has Manage Webhooks, the same text is posted through a channel webhook named for the X sender. Discord markdown in the X text is escaped, including `[label](url)` masked links. `@everyone`, `@here`, role pings, and user pings are neutralized, and Discord is told to parse no mentions.
 
 Decrypted Chat images, video, and files are attached when they fit Discord's upload cap (`DiscordMaxUploadBytes`, default 10 MiB). A larger file becomes a text marker.
 
@@ -55,8 +55,8 @@ Discord → X posts `[Discord] DisplayName: text` through x-combot's existing Ch
 
 The default is a plain Telecord-style relay:
 
-- `ModerateDiscordRelays` is `false`. Discord text and media are copied into the X group as the bot. The group's filters, flood checks, and mutes do not run on that relayed content. Set it to `true` to drop Discord text that matches the group's filters and to count Discord relay volume against that group's flood window. X user mutes still do not apply, because a Discord author is not an X member.
-- `RelayDeletedXMessages` is `true`. X → Discord copies a message even when the bot then deletes it for a filter, flood, or mute hit. Set it to `false` to skip the Discord copy after a successful moderation delete.
+- `ModerateDiscordRelays` is `false`. Discord text and media are copied into the X group as the bot. The group's filters, flood checks, and mutes do not run on that relayed content. Set it to `true` to apply the destination chat's filters to the text and captions, count Discord relay volume against that chat's flood window, and drop a relay whose Discord name matches a muted X member. Discord user ids are not treated as X user ids. A dropped relay does not post a bot warning.
+- `RelayDeletedXMessages` is `true`. X → Discord copies a message even when the bot then deletes it for a filter, flood, or mute hit. Set it to `false` to skip the Discord copy and media decrypt after a successful moderation delete. If the delete failed or was skipped, the message is still copied.
 
 ## Loop prevention
 
