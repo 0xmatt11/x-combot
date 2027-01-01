@@ -1304,7 +1304,7 @@ The bridge runs inside this process. It reads Chat messages from the same Activi
 3. Copy `config/discord-bridge.example.json` to the links file. Set `XConversationId`, `DiscordChannelId`, and `Direction` (`ToDiscord`, `ToX`, or `Bidirectional`; default `Bidirectional`).
 4. Put the token in `.env` and restart.
 
-X messages post as `**@handle (X):** text`, or through a channel webhook with the sender's name when Manage Webhooks is granted. Discord messages post as `[Discord] DisplayName: text`. The default is a plain relay: Discord → X does not run the group's filters, flood checks, or mutes (`ModerateDiscordRelays` is false), and X → Discord still copies a message the bot deleted for a filter or mute hit (`RelayDeletedXMessages` is true). Setup, loop prevention, and the Pi paths (`/opt/x-combot`, data on `/mnt/xcombot-nvme/data`) are in [docs/discord-bridge.md](docs/discord-bridge.md).
+X messages post as `**@handle (X):** text`, or through a channel webhook with the sender's name when Manage Webhooks is granted. Discord markdown in that text is escaped, including masked links. A message the moderator deleted for a filter, flood, or mute is not copied, and its media is not decrypted for Discord. Discord messages post as `[Discord] DisplayName: text`. The destination group's filters apply to that text and to attachment captions; a hit is dropped and the bot does not post a warning. Flood limits count Discord relay volume for that chat. A Discord name that matches a muted X member is not relayed. Setup, loop prevention, and the Pi paths (`/opt/x-combot`, data on `/mnt/xcombot-nvme/data`) are in [docs/discord-bridge.md](docs/discord-bridge.md).
 
 ### Telegram control panel
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DISCORD_ALLOWED_MENTIONS,
   discordDisplayName,
   discordOutboundChunks,
   escapeDiscordMarkdown,
@@ -26,12 +27,16 @@ describe("discord bridge formatting", () => {
     expect(formatXToDiscord("bob_ross", "see *this* @everyone")).toBe(
       "**@bob\\_ross (X):** see \\*this\\* @\u200beveryone",
     );
+    expect(escapeDiscordMarkdown("[label](https://example.invalid)")).toBe(
+      "\\[label\\]\\(https://example.invalid\\)",
+    );
     expect(formatXToDiscord("alice", "[label](https://example.invalid)")).toBe(
       "**@alice (X):** \\[label\\]\\(https://example.invalid\\)",
     );
     expect(formatXToDiscordWebhookBody("[label](https://example.invalid)")).toBe(
       "\\[label\\]\\(https://example.invalid\\)",
     );
+    expect(DISCORD_ALLOWED_MENTIONS).toEqual({ parse: [] });
   });
 
   it("formats Discord messages for X and picks a display name", () => {

@@ -2,6 +2,9 @@ const DISCORD_MARKDOWN = /([\\*_~`|>\[\]()])/g;
 const DISCORD_MESSAGE_LIMIT = 2000;
 const X_MESSAGE_CHUNK = 3500;
 
+/** Discord posts from the bridge parse no mentions. */
+export const DISCORD_ALLOWED_MENTIONS = { parse: [] as const };
+
 /** Escape Discord markdown so X text is shown literally. */
 export function escapeDiscordMarkdown(text: string): string {
   return text.replace(DISCORD_MARKDOWN, "\\$1");

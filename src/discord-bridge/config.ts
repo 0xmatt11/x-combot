@@ -18,20 +18,6 @@ export interface DiscordBridgeConfig {
   relayOwnXPosts: boolean;
   /** Prefer a channel webhook with the X sender's name. Default true. */
   useWebhooks: boolean;
-  /**
-   * When false (the default), Discord → X is a plain relay and does not run
-   * the destination group's filters, flood checks, or mutes.
-   * When true, Discord text that matches a group filter is dropped, and
-   * Discord relay volume is counted against that group's flood window.
-   * X user mutes still do not apply: Discord authors are not X members.
-   */
-  moderateDiscordRelays: boolean;
-  /**
-   * When true (the default), X → Discord copies a message even if the bot
-   * deleted it for a filter, flood, or mute hit. When false, a successful
-   * moderation delete skips the Discord copy.
-   */
-  relayDeletedXMessages: boolean;
   /** Discord upload cap in bytes. Default 10 MiB. Larger files become a text marker. */
   discordMaxUploadBytes: number;
 }
@@ -174,8 +160,6 @@ export function parseDiscordBridgeConfig(raw: unknown): DiscordBridgeConfig {
     ignoreBots: boolField(root, true, "IgnoreBots", "ignoreBots"),
     relayOwnXPosts: boolField(root, false, "RelayOwnXPosts", "relayOwnXPosts"),
     useWebhooks: boolField(root, true, "UseWebhooks", "useWebhooks"),
-    moderateDiscordRelays: boolField(root, false, "ModerateDiscordRelays", "moderateDiscordRelays"),
-    relayDeletedXMessages: boolField(root, true, "RelayDeletedXMessages", "relayDeletedXMessages"),
     discordMaxUploadBytes: positiveIntField(
       root,
       DEFAULT_DISCORD_MAX_UPLOAD_BYTES,

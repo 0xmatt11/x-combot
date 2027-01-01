@@ -10,24 +10,21 @@ import {
 } from "discord.js";
 import { log } from "../log.js";
 import type { EngineActions } from "../bot/engine.js";
-import type { DmEvent, OutboundAudio, OutboundImage, OutboundVideo, SendMessageResult } from "../types.js";
-import { shouldSkipDeletedXRelay } from "./moderation.js";
+import type { DmEvent, SendMessageResult } from "../types.js";
 import type { XClient } from "../x/client.js";
 import {
   directionAllowsToDiscord,
-  directionAllowsToX,
   linkForDiscordChannel,
   linkForXConversation,
   type DiscordBridgeConfig,
 } from "./config.js";
 import {
   discordDisplayName,
-  formatDiscordToX,
+  DISCORD_ALLOWED_MENTIONS,
   formatXToDiscord,
   formatXToDiscordWebhookBody,
   missingMediaMarker,
   discordOutboundChunks,
-  splitXMessages,
   tooBigMarker,
   webhookUsername,
   xHandleLabel,
@@ -39,10 +36,12 @@ import {
   xEventKeys,
   type LoopPreventionState,
 } from "./loop.js";
-import { classifyDiscordAttachment, resolveXMedia, type MediaResolveDeps } from "./media.js";
+import { resolveXMedia, type MediaResolveDeps } from "./media.js";
+import { xEventDeletedByModeration, type DiscordRelayModeration } from "./moderation.js";
 import { RetryQueue } from "./queue.js";
+import { relayDiscordPayloadToX } from "./to-x.js";
 
-const NO_MENTIONS = { parse: [] as const };
+const NO_MENTIONS = DISCORD_ALLOWED_MENTIONS;
 
 export interface DiscordBridgeRuntimeOptions {
   token: string;
@@ -51,20 +50,14 @@ export interface DiscordBridgeRuntimeOptions {
   x: Pick<XClient, "sendMessage" | "sendImage" | "sendVideo" | "sendAudio" | "getUserById">;
   lookupSenderLabel?: (userId: string) => string | undefined;
   isAuthorized?: (conversationId: string) => boolean;
-  /** When ModerateDiscordRelays is on, return true to drop this Discord post. */
-  discordRelayBlocked?: (
-    conversationId: string,
-    authorId: string,
-    text: string,
-    nowMs: number,
-  ) => boolean;
+  moderation: DiscordRelayModeration;
   media: MediaResolveDeps;
   startedAtMs?: number;
   fetchImpl?: typeof fetch;
 }
 
 export interface DiscordBridgeHandle {
-  noteXEvent(event: DmEvent, actions?: EngineActions): void;
+  noteXEvent(event: DmEvent, actions?: Pick<EngineActions, "deletes">): void;
   stop(): Promise<void>;
 }
 
@@ -123,18 +116,6 @@ export async function startDiscordBridgeRuntime(
     };
     if (!shouldRelayDiscordToX(inbound, link, state()) || !link) return;
     if (options.isAuthorized && !options.isAuthorized(link.xConversationId)) return;
-    if (
-      options.config.moderateDiscordRelays &&
-      options.discordRelayBlocked?.(
-        link.xConversationId,
-        message.author.id,
-        message.content,
-        Date.now(),
-      )
-    ) {
-      log.info(`Discord bridge dropped a moderated Discord message in ${link.discordChannelId}.`);
-      return;
-    }
     forwardedDiscordIds.add(message.id);
     queue.enqueue(`discord:${message.id}`, async () => {
       await relayDiscordToX(message, link.xConversationId);
@@ -147,70 +128,35 @@ export async function startDiscordBridgeRuntime(
       globalName: message.author.globalName,
       username: message.author.username,
     });
-    const text = formatDiscordToX(display, message.content);
-    const chunks = splitXMessages(text);
     const progressKey = `discord:${message.id}`;
     const progress = sendProgress.get(progressKey) ?? { texts: 0, files: 0 };
-    for (const chunk of chunks.slice(progress.texts)) {
-      const sent = await options.x.sendMessage(conversationId, chunk);
-      rememberSent(conversationId, sent);
-      progress.texts += 1;
-      sendProgress.set(progressKey, progress);
-    }
-    const attachments = [...message.attachments.values()];
-    for (const attachment of attachments.slice(progress.files)) {
-      await relayDiscordAttachment(conversationId, display, attachment.url, {
-        name: attachment.name,
-        contentType: attachment.contentType,
-        size: attachment.size,
-      });
-      progress.files += 1;
-      sendProgress.set(progressKey, progress);
-    }
+    sendProgress.set(progressKey, progress);
+    const next = await relayDiscordPayloadToX(
+      {
+        id: message.id,
+        conversationId,
+        displayName: display,
+        username: message.author.username,
+        nick: message.member?.nickname,
+        globalName: message.author.globalName,
+        content: message.content,
+        attachments: [...message.attachments.values()].map((attachment) => ({
+          url: attachment.url,
+          name: attachment.name,
+          contentType: attachment.contentType,
+          size: attachment.size,
+        })),
+      },
+      {
+        x: options.x,
+        moderation: options.moderation,
+        fetchImpl: options.fetchImpl,
+        rememberSent,
+      },
+      progress,
+    );
+    sendProgress.set(progressKey, next);
     sendProgress.delete(progressKey);
-  }
-
-  async function relayDiscordAttachment(
-    conversationId: string,
-    display: string,
-    url: string,
-    meta: { name: string | null; contentType: string | null; size: number },
-  ): Promise<void> {
-    const kind = classifyDiscordAttachment(meta);
-    const caption = { text: formatDiscordToX(display, meta.name ?? kind) };
-    try {
-      const fetchImpl = options.fetchImpl ?? fetch;
-      const response = await fetchImpl(url);
-      if (!response.ok) throw new Error(`Discord attachment HTTP ${response.status}`);
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (kind === "image") {
-        const image: OutboundImage = { url, bytes, mimeType: meta.contentType ?? undefined, caption };
-        rememberSent(conversationId, await options.x.sendImage(conversationId, image));
-        return;
-      }
-      if (kind === "video") {
-        const video: OutboundVideo = { url, bytes, mimeType: meta.contentType ?? undefined, caption };
-        rememberSent(conversationId, await options.x.sendVideo(conversationId, video));
-        return;
-      }
-      if (kind === "audio") {
-        const audio: OutboundAudio = { bytes, mimeType: meta.contentType ?? undefined, caption };
-        rememberSent(conversationId, await options.x.sendAudio(conversationId, audio));
-        return;
-      }
-      const sent = await options.x.sendMessage(
-        conversationId,
-        `${formatDiscordToX(display, "")} [file: ${meta.name ?? "attachment"}]`,
-      );
-      rememberSent(conversationId, sent);
-    } catch (error) {
-      log.warn(`Discord bridge could not upload a ${kind} attachment to X`, error);
-      const sent = await options.x.sendMessage(
-        conversationId,
-        `${formatDiscordToX(display, "")} [${kind} could not be forwarded]`,
-      );
-      rememberSent(conversationId, sent);
-    }
   }
 
   function rememberSent(conversationId: string, result: SendMessageResult): void {
@@ -348,12 +294,12 @@ export async function startDiscordBridgeRuntime(
   }
 
   return {
-    noteXEvent(event: DmEvent, actions?: EngineActions) {
+    noteXEvent(event: DmEvent, actions?: Pick<EngineActions, "deletes">) {
       try {
+        if (xEventDeletedByModeration(event, actions)) return;
         const link = linkForXConversation(options.config, event.conversationId);
         if (!shouldRelayXToDiscord(event, link, state())) return;
         if (options.isAuthorized && !options.isAuthorized(event.conversationId)) return;
-        if (shouldSkipDeletedXRelay(event, actions, options.config.relayDeletedXMessages)) return;
         for (const key of xEventKeys(event)) forwardedXKeys.add(key);
         queue.enqueue(`x:${event.id}`, async () => {
           await relayXToDiscord(event);
