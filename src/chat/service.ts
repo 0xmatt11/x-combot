@@ -73,7 +73,16 @@ import {
 import { loadWasmModule } from "./wasm-engine.js";
 import type { ChatHttp, RawChatEvent, RawChatEventsPage } from "./http.js";
 import { chatEventToDm, cipherReplayKey } from "./normalize.js";
-import { newestRawId, nextWatermarkId, normalizeChatPage, rawEventsAfterWatermark } from "./raw.js";
+import {
+  newestExistingRawId,
+  newestRawId,
+  nextWatermarkId,
+  normalizeChatPage,
+  pageReachesWatermark,
+  pagesContainExactWatermark,
+  pagesResolveWatermark,
+  rawEventsAfterWatermark,
+} from "./raw.js";
 import {
   DECRYPT_KEY_REFRESH_MIN_MS,
   EMPTY_REMOTE_PUBLIC_KEY_TTL_MS,
@@ -570,6 +579,13 @@ export class ChatService {
     }
     const newestId = newestRawId(pages[0]);
     const newer = rawEventsAfterWatermark(pages, watermarkId);
+    const catchupOpen = Boolean(
+      watermarkId && this.catchupWalk.get(conversationId)?.watermark === watermarkId,
+    );
+    const located =
+      watermarkId === undefined ||
+      watermarkId === "empty" ||
+      pagesResolveWatermark(pages, watermarkId);
     const onlyEncoded = new Set<string>();
     for (const raw of newer) {
       if (raw.encoded_event) onlyEncoded.add(raw.encoded_event);
@@ -588,8 +604,22 @@ export class ChatService {
       }
       return { newestId, events: [], watermarkId: newestId ?? "empty" };
     }
-    if (this.catchupWalk.get(conversationId)?.watermark === watermarkId) {
+    if (catchupOpen) {
       return { newestId, events: [] };
+    }
+    // Watermark deleted or otherwise missing, and the fetched window never
+    // reached an older surviving id. Do not replay that window. Reseed to
+    // the newest event still listed so the next poll is not stuck.
+    if (!located) {
+      const healed = newestExistingRawId(pages);
+      log.warn(
+        `Chat watermark ${watermarkId} for ${conversationId} was not found and no older event was in the fetched pages; treating nothing as new.`,
+      );
+      return {
+        newestId,
+        events: [],
+        ...(healed ? { watermarkId: healed } : {}),
+      };
     }
 
     let batch = await this.decryptPageBatch(conversationId, pages, {
@@ -661,10 +691,20 @@ export class ChatService {
       this.warnSkippedCiphertext(conversationId, raw, version);
       decryptedIds.add(raw.id);
     }
+    const advanced = nextWatermarkId(newer, decryptedIds, watermarkId);
+    // Deleted watermark with nothing newer: move the cursor onto a listed event
+    // so a missing id cannot stall polling or trigger a later replay.
+    const healed =
+      !advanced &&
+      newer.length === 0 &&
+      watermarkId !== "empty" &&
+      !pagesContainExactWatermark(pages, watermarkId)
+        ? newestExistingRawId(pages)
+        : undefined;
     return {
       newestId,
       events: fresh.reverse(),
-      watermarkId: nextWatermarkId(newer, decryptedIds, watermarkId),
+      watermarkId: advanced ?? healed,
     };
   }
 
@@ -1830,7 +1870,7 @@ export class ChatService {
     const pages: RawChatEventsPage[] =
       saved && saved.watermark === watermarkId ? [...saved.pages] : [];
     let token = saved && saved.watermark === watermarkId ? saved.token : undefined;
-    let found = pages.some((page) => pageHasWatermark(page, watermarkId));
+    let found = pages.some((page) => pageReachesWatermark(page, watermarkId));
     let fetched = 0;
     while (!found && fetched < MAX_CATCHUP_PAGES) {
       if (pages.length > 0 && !token) break;
@@ -1842,7 +1882,7 @@ export class ChatService {
       );
       pages.push(page);
       fetched += 1;
-      found = pageHasWatermark(page, watermarkId);
+      found = pageReachesWatermark(page, watermarkId);
       token = page.meta?.next_token;
       if (!token) break;
     }
@@ -3294,13 +3334,6 @@ function mutedPlaceholderAliases(raw: RawChatEvent, eventId: string, sequenceId:
   if (cipher) aliasIds.push(cipher);
   if (isSnowflakeId(sequenceId) && sequenceId !== eventId) aliasIds.push(sequenceId);
   return aliasIds.length > 0 ? aliasIds : undefined;
-}
-
-function pageHasWatermark(page: RawChatEventsPage, watermarkId: string): boolean {
-  if (watermarkId === "empty") return true;
-  return (page.data ?? []).some(
-    (event) => event.id === watermarkId || event.sequence_id === watermarkId,
-  );
 }
 
 function clipReason(message: string): string {

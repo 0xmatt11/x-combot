@@ -124,6 +124,25 @@ export interface DefaultsConfig {
     max_results: number;
     /** Cap for stretching the Chat poll when a poll finds nothing new. */
     chat_idle_max_ms?: number;
+    /**
+     * Live handlers skip side effects for events older than this.
+     * Default 30 minutes. `0` disables the age-vs-now check.
+     */
+    live_event_max_age_ms?: number;
+    /**
+     * After start, events older than start minus this skew are also skipped
+     * when they fall outside the live max-age window. Default 2 minutes.
+     */
+    live_event_start_skew_ms?: number;
+    /** Mute-suppression and command-cleanup deletes allowed in one chat per window. */
+    max_destructive_deletes?: number;
+    /**
+     * Process-wide ceiling for those same deletes in one window.
+     * Default 60. A full chat budget does not spend another chat's budget.
+     */
+    max_destructive_deletes_process?: number;
+    /** Window for {@link max_destructive_deletes}. Default 60 seconds. */
+    destructive_delete_window_ms?: number;
   };
   delete: {
     attempt_on_filter: boolean;

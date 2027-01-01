@@ -160,6 +160,19 @@ poll:
   max_results: 50
   # Quiet Chat polls wait longer (doubling) up to this cap. A new event resets to interval_ms.
   chat_idle_max_ms: 120000
+  # Live handlers skip posts, replies, mute deletes, and command cleanup for
+  # events older than this. History and membership are still recorded.
+  # 0 disables the age-vs-now check.
+  live_event_max_age_ms: 1800000
+  # Grace before process start. A restart still handles messages that arrived
+  # during the restart; older backlog is not welcomed, answered, or deleted.
+  live_event_start_skew_ms: 120000
+  # Mute suppression and command cleanup share this per-chat delete budget.
+  # One chat filling its window does not pause deletes in another chat.
+  max_destructive_deletes: 20
+  # Process-wide ceiling for the same deletes, so a replay cannot fire hundreds.
+  max_destructive_deletes_process: 60
+  destructive_delete_window_ms: 60000
 
 # X Activity API push for encrypted Chat (chat.received). Off until you opt in.
 # transport: stream (this process opens GET /2/activity/stream), webhook, or both.
