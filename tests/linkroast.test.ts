@@ -680,10 +680,14 @@ describe("link roast mode", () => {
   });
 
   it("does not roast a link or Sent a post replied to the bot", async () => {
-    const llm = new MockLlmClient(asShortRoast("@alice should not be used"));
+    const llm = new MockLlmClient("This is the ask answer.");
     const { engine, client, store } = setup(llm);
     await engine.processEvent(message({ id: "on", senderId: alice.id, text: "!linkroast on" }));
     const start = 11_000_000;
+    const roastCalls = () =>
+      llm.calls.filter((call) =>
+        call.some((row) => row.content.includes("You write one short vulgar roast")),
+      );
 
     await engine.processEvent(
       message({
@@ -714,11 +718,12 @@ describe("link roast mode", () => {
       start + 1_000,
     );
 
-    expect(llm.calls).toHaveLength(0);
+    expect(roastCalls()).toHaveLength(0);
     expect(store.getLinkroastLastMs(groupId, alice.id)).toBeUndefined();
     expect(store.getLinkroastLastMs(groupId, bob.id)).toBeUndefined();
-    expect(client.sent).toHaveLength(1);
-    expect(client.sent[0]?.text).toBe(`@alice ${LINKROAST_ON_ACK}`);
+    expect(client.sent.some((row) => row.text.includes("This is the ask answer."))).toBe(true);
+    expect(client.sent.some((row) => row.text.includes(FIRST_FALLBACK))).toBe(false);
+    expect(client.sent.filter((row) => row.text.includes("This is the ask answer."))).toHaveLength(2);
   });
 
   it("does not roast a link aimed at the bot", async () => {

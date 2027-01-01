@@ -23,7 +23,7 @@ The bot does delete messages. `!purge`, soft-mute, `!del`, and the 15-minute com
 - `!voice <persona> <text>` speaks that line as Girl 1 through Girl 10 and posts an audio attachment in encrypted Chat. Bare `!voice` lists those ten. Classic group DMs get a short note that Chat is required.
 - Encrypted groups: decrypt with [chat-xdk](https://github.com/xdevplatform/chat-xdk), reply with an encrypted payload, and (when opted in) take `chat.received` from the X Activity API.
 - With a Chat identity and no allowlist, it **tracks** every encrypted group the account is in, including groups it is added to later. A group first seen after this rule stays quiet until `BOT_OWNER_ID` sends `!auth` in that chat. Groups that already had a Chat watermark are grandfathered and keep being moderated.
-- `!ask` and `@bot` can read recent public posts for someone in the chat or an outside `@handle`, and can search the web. A complex ask runs up to five in-process LLM workers. It does not call other Grok bots. See [Public timelines, web search, and workers](#public-timelines-web-search-and-workers).
+- `!ask`, `@bot`, and a reply to one of the bot's messages can read recent public posts for someone in the chat or an outside `@handle`, and can search the web. A complex ask runs up to five in-process LLM workers. It does not call other Grok bots. See [Public timelines, web search, and workers](#public-timelines-web-search-and-workers).
 
 ## What X will not do
 
@@ -281,7 +281,7 @@ curl -X POST "https://api.x.com/2/webhooks" \
 
 Auto-subscribe does not set `webhook_id`. Events still arrive on the stream when that connection is open. To deliver only to the webhook, create the subscription yourself with `webhook_id` and set `ACTIVITY_SUBSCRIBE=false`. Point a reverse proxy at `ACTIVITY_WEBHOOK_PORT`. X will not call `http://127.0.0.1:8080`.
 
-Sending a reply, key registration, key rotation, the slow catch-up poll, `GET /2/dm_events` when `DM_POLL=true`, and the Activity stream itself can still return 429 or 402. The bot waits those out. A 429 on send delays that one reply. The next inbound command is not stuck behind a 12s poll while the stream is connected. A freeform `@bot` / `!ask` runs off the stream read loop, the same way `!video` does, so a long answer does not stall the next event.
+Sending a reply, key registration, key rotation, the slow catch-up poll, `GET /2/dm_events` when `DM_POLL=true`, and the Activity stream itself can still return 429 or 402. The bot waits those out. A 429 on send delays that one reply. The next inbound command is not stuck behind a 12s poll while the stream is connected. A freeform `@bot` / `!ask` / reply to the bot runs off the stream read loop, the same way `!video` does, so a long answer does not stall the next event.
 
 ## Commands
 
@@ -311,7 +311,7 @@ In chat, bare `!help` is the short list in `help_short` (`config/default.yaml`).
 | Command | |
 | --- | --- |
 | `!rules` | Group rules |
-| `!ask <question>` | Ask the bot. Also `@botname …`. Can read a public X timeline and search the web. A complex ask uses up to 5 in-bot workers. See [Public timelines, web search, and workers](#public-timelines-web-search-and-workers) |
+| `!ask <question>` | Ask the bot. Also `@botname …`, or a reply to one of the bot's messages. Can read a public X timeline and search the web. A complex ask uses up to 5 in-bot workers. See [Public timelines, web search, and workers](#public-timelines-web-search-and-workers) |
 | `!summarize` | Recap this chat |
 | `!analyze` | Ask about this chat |
 | `!request <idea>` | File a feature (`!featurerequest`). A few questions, then it is sent on. See [Feature requests](#feature-requests) |
@@ -379,7 +379,7 @@ Admins are `BOT_OWNER_ID`, anyone in `ADMIN_IDS`, and users added with `!admin a
 | `!purge <n>` | Delete the last n live messages, newest first. Not oldest-first. n is any positive integer (hard cap 100). Already-deleted ids are skipped and evicted from the recent-id window, so a second purge does not resubmit them. A 400 on an id this process already stamped is "already gone" and does not count toward n. History keeps paging (up to 25 pages of 100) until n live messages are deleted or history runs out. The `!purge` line is deleted too and is not one of the n. Bot lines posted while the command runs are deleted; the result line stays. Classic DMs: `DELETE /2/dm_events/:id` succeeds only for events this account sent. Encrypted Chat sends `delete_for_all` in batches of 100. The reply says deleted vs failed, plus rate limit, missing sequence id, or a real permission error. A successful batch is logged with the count and truncated ids |
 | `!note` / `!note key` / `!note key text` | List or save a note |
 | `!get key` | Read a note |
-| `!set <key> <value>` | Per conversation. Keys: `welcome_enabled`, `welcome_text`, `leave_enabled`, `leave_text`, `rules`, `help`, `flood_max_messages`, `flood_window_ms`, `flood_mute_ms`, `warn_limit`, `auto_mute_ms`, `llm_enabled`, `llm_allow` (`everyone`\|`admins`), `llm_context_mode` (`none`\|`recent`\|`full`\|`conversation`), `llm_recent_messages`, `xp_enabled` (`on`\|`off`). `flood_max_messages` of `0` or less, or `flood_window_ms` of `0`, disables flood for that conversation |
+| `!set <key> <value>` | Per conversation. Keys: `welcome_enabled`, `welcome_text`, `leave_enabled`, `leave_text`, `rules`, `help`, `flood_max_messages`, `flood_window_ms`, `flood_mute_ms`, `warn_limit`, `auto_mute_ms`, `llm_enabled`, `llm_allow` (`everyone`\|`admins`), `llm_context_mode` (`none`\|`recent`\|`full`\|`conversation`), `llm_recent_messages`, `llm_reply_wake` (`on`\|`off`), `xp_enabled` (`on`\|`off`). `flood_max_messages` of `0` or less, or `flood_window_ms` of `0`, disables flood for that conversation |
 | `!settings` | Show this conversation's settings. The flood line says `off` when it is disabled, and always notes that `0` disables flood |
 | `!admin add\|remove @user` | Per-group admin allowlist |
 | `!admins` | List admins |
@@ -993,6 +993,8 @@ Unknown bang commands (`!banana`, `!diediesillygoat`) use a dedicated prompt. Th
 Classic history is `GET /2/dm_conversations/:id/dm_events` (~30 days). `g…` groups keep a local copy and do not call `GET /2/chat/conversations/:id/events` to answer `!ask`, `@bot`, `!summarize`, or `!analyze`. See [Local Chat history](#local-chat-history). `!summarize` and `!analyze` still use the full window, truncated by those caps. Truncation drops oldest messages by default. The model prompt is not stored. The decrypted group transcript is, in SQLite. Rate-limit timestamps are.
 
 A Chat 429, 402, or 503, or any error with `retryAfterMs`, while loading that history does not drop the ask. The bot waits once (at most 5 seconds) and reads history again. `!ask` and `@bot` then answer with empty chat context if the read is still blocked, same as `!troll` continuing when timeline or chat history fails. `!summarize` and `!analyze` need that history, and a reply that cannot be sent is the same kind of block: the bot tags the requester (`X Chat is rate-limiting me right now. I'll retry this and reply when it clears.`) and stores the ask in SQLite `llm_retry_jobs`. Poll ticks and a 15 second timer drain that table. The row survives a restart. After 48 failed drains, or 6 hours, the bot says to send it again. The ciphertext of the original message is not written into the row; a later reply still tags the sender and threads when a sequence id was saved.
+
+A reply to one of this bot's messages is the same ask as `@botname …`. The parent is identified by `replyToSenderId` when Chat validates it, otherwise by the stored author (`message_authors`, then local Chat history). That covers messages this process sent and messages stored before a restart. A reply that starts with `!` or `/` stays on the command path. A reply that also `@`mentions the bot still answers once. Replies to other people, the bot's own lines, and chats with `llm_enabled` off do not take this path. `llm.reply_wake` is on by default; `!set llm_reply_wake off` turns it off for one conversation.
 
 `llm.allow: admins` gates `!ask`, summarize, analyze, and unknown-bang jokes to the owner, `ADMIN_IDS`, and per-group admins. The system prompt is `llm.system_prompt` in `config/default.yaml`. It tells the model it cannot kick users on X.
 

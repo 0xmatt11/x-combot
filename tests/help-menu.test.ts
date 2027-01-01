@@ -14,7 +14,7 @@ const groupId = "1578398451921985538";
 
 /** What bare !help posts, before the @handle prefix. */
 const SHORT_HELP = [
-  "!ask — ask the bot",
+  "!ask — ask the bot, or reply to it",
   "!rules — group rules",
   "!summarize / !catchup — recap this chat",
   "!search / !quote — find or save a line",
