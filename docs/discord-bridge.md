@@ -27,7 +27,7 @@ Copy `config/discord-bridge.example.json` to the links file. The default path si
   "Links": [
     {
       "XConversationId": "g2029561975647150382",
-      "DiscordChannelId": "123456789012345678",
+      "DiscordChannelId": "DISCORD_CHANNEL_ID",
       "Direction": "Bidirectional"
     }
   ],

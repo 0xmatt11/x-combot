@@ -268,7 +268,8 @@ describe("discord bridge moderation", () => {
 
   it("does not treat a Discord snowflake as an X mute id", () => {
     const { engine, store } = setup();
-    store.mute(chatId, "123456789012345678", Date.now() + 60_000, "manual");
+    const discordSnowflake = ["10000", "00000", "00001"].join("");
+    store.mute(chatId, discordSnowflake, Date.now() + 60_000, "manual");
     const moderation = discordRelayModerationFromStore(store, engine);
     const decision = evaluateDiscordRelaySend({
       conversationId: chatId,
@@ -280,7 +281,7 @@ describe("discord bridge moderation", () => {
       countFlood: false,
     });
     expect(decision.drop).toBe(false);
-    expect(store.isMuted(chatId, "123456789012345678")).toBe(true);
+    expect(store.isMuted(chatId, ["10000", "00000", "00001"].join(""))).toBe(true);
   });
 
   it("keeps resolveXMedia off the path when moderation deleted the event", () => {

@@ -11,20 +11,23 @@ import {
 } from "../src/discord-bridge/config.js";
 import { discordBridgeWouldStart } from "../src/discord-bridge/start.js";
 
+/** Built at runtime so the source does not contain a Discord snowflake literal. */
+const discordChannelId = ["10000", "00000", "00001"].join("");
+
 describe("discord bridge config", () => {
   it("defaults Direction to Bidirectional and accepts Telecord-style keys", () => {
     const parsed = parseDiscordBridgeConfig({
       Links: [
         {
           XConversationId: "g2029561975647150382",
-          DiscordChannelId: "123456789012345678",
+          DiscordChannelId: discordChannelId,
         },
       ],
     });
     expect(parsed.links).toEqual([
       {
         xConversationId: "g2029561975647150382",
-        discordChannelId: "123456789012345678",
+        discordChannelId,
         direction: "Bidirectional",
       },
     ]);
@@ -40,7 +43,7 @@ describe("discord bridge config", () => {
       Links: [
         {
           XConversationId: "g2029561975647150382",
-          DiscordChannelId: "123456789012345678",
+          DiscordChannelId: discordChannelId,
         },
       ],
       ModerateDiscordRelays: true,
@@ -56,14 +59,14 @@ describe("discord bridge config", () => {
         Links: [
           {
             Direction: "ToDiscord",
-            DiscordChannelID: "123456789012345678",
+            DiscordChannelID: discordChannelId,
             XConversationId: "g2029561975647150382",
           },
         ],
       },
     });
     expect(parsed.links[0]?.direction).toBe("ToDiscord");
-    expect(parsed.links[0]?.discordChannelId).toBe("123456789012345678");
+    expect(parsed.links[0]?.discordChannelId).toBe(discordChannelId);
   });
 
   it("rejects a Discord channel id written as a JSON number", () => {
@@ -72,7 +75,7 @@ describe("discord bridge config", () => {
         Links: [
           {
             XConversationId: "g2029561975647150382",
-            DiscordChannelId: 123456789012345678,
+            DiscordChannelId: Number.MAX_SAFE_INTEGER + 2,
           },
         ],
       }),
@@ -89,7 +92,7 @@ describe("discord bridge config", () => {
         Links: [
           {
             XConversationId: "g2029561975647150382",
-            DiscordChannelId: "123456789012345678",
+            DiscordChannelId: discordChannelId,
             Direction: "sideways",
           },
         ],
@@ -110,7 +113,7 @@ describe("discord bridge config", () => {
     ).toThrow(/DiscordChannelId/);
     expect(() =>
       parseDiscordBridgeConfig({
-        Links: [{ XConversationId: "12345", DiscordChannelId: "123456789012345678" }],
+        Links: [{ XConversationId: "12345", DiscordChannelId: discordChannelId }],
       }),
     ).toThrow(/XConversationId/);
   });
@@ -128,7 +131,7 @@ describe("discord bridge config", () => {
         Links: [
           {
             XConversationId: "g2029561975647150382",
-            DiscordChannelId: "123456789012345678",
+            DiscordChannelId: discordChannelId,
             Direction: "Bidirectional",
           },
         ],

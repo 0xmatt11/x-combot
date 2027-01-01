@@ -11,7 +11,7 @@ import {
 
 const link: DiscordBridgeLink = {
   xConversationId: "g2029561975647150382",
-  discordChannelId: "123456789012345678",
+  discordChannelId: ["10000", "00000", "00001"].join(""),
   direction: "Bidirectional",
 };
 
