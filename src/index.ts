@@ -106,6 +106,7 @@ import { startTelegramControl } from "./ops/control/start.js";
 import { signalFromRuntime } from "./ops/control/stream-alert.js";
 import { reauthMarkerPath } from "./x/token-file.js";
 import { canAnnounceIn, startReleaseAnnouncements } from "./update/announce.js";
+import { startDiscordBridge } from "./discord-bridge/start.js";
 
 installProcessGuards();
 
@@ -522,6 +523,17 @@ async function main(): Promise<void> {
     `Ready notifications: drop JSON in ${readyNotifications.pending}. Sent files move to done/; failures move to failed/. A file with "run": true executes an allowlisted command such as !milady.`,
   );
 
+  const discordBridge = await startDiscordBridge({
+    engine,
+    store,
+    defaults,
+    x: xClient,
+    live: client,
+    chat: chatService,
+    botUserId,
+    databasePath: env.databasePath,
+  });
+
   const intervalMs = env.pollIntervalMs ?? defaults.poll.interval_ms;
   const activity = resolveActivitySettings(env, defaults);
   const dmPoll = shouldPollClassicDms({
@@ -729,6 +741,7 @@ async function main(): Promise<void> {
     notificationPoller.stop();
     releaseAnnouncements.stop();
     activityRuntime?.stop();
+    void discordBridge?.stop();
     void activityRuntime?.webhook?.close();
     void closeImagineBrowser();
     void (async () => {

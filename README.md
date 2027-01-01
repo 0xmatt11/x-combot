@@ -1104,6 +1104,8 @@ Questions are also searched locally (keyword, `@sender`, and today / yesterday /
 | `LOG_TZ` | IANA zone for log timestamps, such as `America/New_York`. Unset uses the system zone. The stamp keeps a numeric offset |
 | `X_COMBOT_SKIP_BACKLOG` | Set to `1` to re-seed each stored Chat watermark at the newest message on the first poll of this process. Unset replays from the stored watermark |
 | `TOKEN_PATH` | Default `data/tokens.json` |
+| `DISCORD_BOT_TOKEN` | Discord bot token for the optional Chat ↔ Discord bridge. Unset leaves the bridge off |
+| `DISCORD_BRIDGE_CONFIG` | Optional path to the links JSON. Default is `discord-bridge.json` next to the database |
 
 `config/default.yaml` holds welcome and leave text (leave is on), rules, public help (including `!imagine`, `!video`, `!voice`, `!troll`, `!roast`, and `!linkroast`; admin commands are `admin_help`, shown by `!admin`), flood (off by default: `max_messages: 0` disables it; `window_ms` stays 8000 and `mute_ms` stays 300000 so a group can turn it back on with `!set flood_max_messages` above 0), warn limit (3, then a 1-hour mute), keyword and regex filters, poll interval, Activity catch-up, LLM context and rate limits (8 calls per user per conversation per minute), XP, and the adult-image switch (off). Imagine backend, Chrome profile, CDP URL, model, aspect ratio, `BOOBS_IMAGE_PROVIDER`, `BOOBS_IMAGINE_APP`, the public CDN URLs (including `BOOBS_IMAGINE_PUBLIC_BOOTY_URLS` and the three per-command video URL lists), the video model, duration, aspect ratio, and resolution, and the voice language are env-only. `!voice` personas are fixed in the bot. Per-conversation `!set` values are stored in SQLite and merged on top. Chat message edits are stored and are not commands. Reaction removals and typing indicators are dropped. A reaction-add is used for XP only; it is not filtered or deleted.
 
@@ -1290,6 +1292,19 @@ These switches live in `config/default.yaml` under `ops:` and can be overridden 
 Alerts (when the control bot or both alert variables in `.env.example` are set) cover startup, re-auth (exit 75), repeated errors, self-heal recovery, low disk, and backup failure. Text is redacted before it is sent. The same events are not sent again inside the dedupe window.
 
 The self-heal check does not start a second process. If no events arrive for the quiet window and an authenticated `GET /2/users/me` canary fails, it reconnects the stream in-process, waits, and then exits `76` so the existing supervisor starts the next process. Exit `75` is still re-auth and is not restarted. After the new process is up it tells the owner "back online" and sends the same line to alerts when alerts are configured.
+
+### Discord bridge
+
+An optional two-way copy between one encrypted X Chat group and one Discord channel. It is off until `DISCORD_BOT_TOKEN` is set and a links file exists next to the database (`data/discord-bridge.json`, or `DISCORD_BRIDGE_CONFIG`). Missing either one makes no Discord connection and does not change Chat behavior.
+
+The bridge runs inside this process. It reads Chat messages from the same Activity stream and catch-up poll the moderator already uses, and it sends through the existing Chat path. It does not keep a second X login.
+
+1. Create a Discord application, add a bot, and enable **Message Content Intent**.
+2. Invite the bot with View Channel, Send Messages, Read Message History, Attach Files, and optionally Manage Webhooks.
+3. Copy `config/discord-bridge.example.json` to the links file. Set `XConversationId`, `DiscordChannelId`, and `Direction` (`ToDiscord`, `ToX`, or `Bidirectional`; default `Bidirectional`).
+4. Put the token in `.env` and restart.
+
+X messages post as `**@handle (X):** text`, or through a channel webhook with the sender's name when Manage Webhooks is granted. Discord markdown in that text is escaped, including masked links. Discord messages post as `[Discord] DisplayName: text`. The default is a plain relay: Discord → X does not run the group's filters, flood checks, or mutes (`ModerateDiscordRelays` is false), and X → Discord still copies a message the bot deleted for a filter or mute hit (`RelayDeletedXMessages` is true). Set `ModerateDiscordRelays` to true to apply those X-side checks to Discord relays, and set `RelayDeletedXMessages` to false to skip the Discord copy after a successful delete. Setup, loop prevention, and the Pi paths (`/opt/x-combot`, data on `/mnt/xcombot-nvme/data`) are in [docs/discord-bridge.md](docs/discord-bridge.md).
 
 ### Telegram control panel
 
