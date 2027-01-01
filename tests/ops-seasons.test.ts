@@ -55,4 +55,21 @@ describe("seasons", () => {
     expect(seasons.formatAll(nextMonth, 10)).toContain("No scores yet");
     expect(seasons.formatHall(undefined, 5, true)).toMatch(/\d{4}-\d{2}/);
   });
+
+  it("rolls December into January of the next year in America/New_York", () => {
+    const store = new Store(":memory:");
+    stores.push(store);
+    const seasons = new Seasons(store.db, { timezone: "America/New_York", reset: "soft" });
+    const december = Date.parse("2027-01-01T04:14:00.000Z"); // 11:14 PM ET Dec 31
+    const january = Date.parse("2027-01-01T05:58:00.000Z"); // 12:58 AM ET Jan 1
+    seasons.roll(december);
+    seasons.noteXp("1001", "user-a", "alice", 40, december);
+    expect(seasons.currentKey(december)).toBe("2026-12");
+    expect(seasons.currentKey(january)).toBe("2027-01");
+    const rolled = seasons.roll(january);
+    expect(rolled.rolled).toBe(true);
+    expect(rolled.archived).toBe(1);
+    expect(seasons.formatHall("1001", 5, false)).toContain("2026-12");
+    expect(seasons.formatLeaders("1001", january, 10)).toContain("No scores yet");
+  });
 });
